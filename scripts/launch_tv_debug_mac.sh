@@ -66,3 +66,8 @@ done
 
 echo "Warning: CDP not responding after 15s. TradingView may still be loading."
 echo "Check manually: curl http://localhost:$PORT/json/version"
+
+# Ensure a chart tab exists: the MCP screener looks for a /chart/ target.
+if command -v node >/dev/null 2>&1 && [ -f "$(dirname "$0")/ensure_chart.mjs" ]; then
+  node "$(dirname "$0")/ensure_chart.mjs" "$PORT" >/dev/null 2>&1 || true
+fi
