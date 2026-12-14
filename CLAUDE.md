@@ -1,13 +1,17 @@
 # TradingView MCP — Claude Instructions
 
-84 tools for reading and controlling a live TradingView Desktop chart via CDP (default port 9222; override with `TV_CDP_PORT`/`CDP_PORT` — on this Mac the live desktop listens on 9223).
+87 tools for reading and controlling a live TradingView Desktop chart via CDP (default port 9222; override with `TV_CDP_PORT`/`CDP_PORT` — on this Mac the live desktop listens on 9223), plus 8 chart-protection tools. Tools act on the tab that's active in TradingView's tab bar.
+
+## Chart protection (read first)
+
+Never change one of the user's protected charts without their yes. A chart is protected when the layout actually loaded in the tab is listed in `state/protected-layouts.json` (by ID or name pattern; format: `protected-layouts.example.json`). Tools that may change a chart check the tab they act on and refuse a protected chart with `PROTECTED_CHART_NEEDS_PERMISSION`; pass `user_approved: true` only after the user said yes for that chart. Every other chart is free; reads always are. Never work around a refusal through raw CDP, the CLI or another tool. Details: [docs/LAYOUT_SAFETY.md](docs/LAYOUT_SAFETY.md).
 
 ## Decision Tree — Which Tool When
 
 ### "What's on my chart right now?"
 1. `chart_get_state` → symbol, timeframe, chart type, list of all indicators with entity IDs
 2. `data_get_study_values` → current numeric values from all visible indicators (RSI, MACD, BBands, EMAs, etc.)
-3. `quote_get` → real-time price, OHLC, volume for current symbol
+3. `quote_get` → real-time price, bid/ask, OHLC, volume. Pass `symbol` to quote any symbol without changing the chart
 
 ### "What levels/lines/labels are showing?"
 Custom Pine indicators draw with `line.new()`, `label.new()`, `table.new()`, `box.new()`. These are invisible to normal data tools. Use:
@@ -117,7 +121,8 @@ These tools can return large payloads. Follow these rules to avoid context bloat
 - Pine indicators must be **visible** on chart for pine graphics tools to read their data
 - `chart_manage_indicator` requires **full indicator names**: "Relative Strength Index" not "RSI", "Moving Average Exponential" not "EMA", "Bollinger Bands" not "BB"
 - Screenshots save to `screenshots/` directory with timestamps
-- OHLCV capped at 500 bars, trades at 20 per request
+- OHLCV capped at 500 bars; `data_get_trades` returns 20 by default, up to 500
+- Strategy tools take an optional `strategy` name filter when a chart has several strategies
 - Pine labels capped at 50 per study by default (pass `max_labels` to override)
 
 ## Architecture

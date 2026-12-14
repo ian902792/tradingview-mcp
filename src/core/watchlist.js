@@ -8,13 +8,14 @@
 import { evaluate, evaluateAsync, getClient } from '../connection.js';
 
 // TV renamed the right-rail button: current builds use data-name="base" with
-// aria-label "Watchlist, details, and news" (EN) / "觀察清單、詳情和新聞" (ZH);
-// older builds used data-name="base-watchlist-widget-button" / aria "Watchlist".
-// data-name and class selectors are locale-independent (TradingView keeps them
-// English even in a localized UI), so they are tried first; the aria-labels are
-// matched in both EN and ZH so the button resolves on either language setting.
-const WL_BUTTON_JS = `(document.querySelector('[data-name="base"]')
-  || document.querySelector('[data-name="base-watchlist-widget-button"]')
+// aria-label "Watchlist, details, and news"; older builds used
+// data-name="base-watchlist-widget-button" / aria-label "Watchlist".
+// data-name is locale-independent; the aria-label is translated (zh-CN renders
+// "自选表、详情和新闻", zh-TW "觀察清單、詳情和新聞"), so match data-name first and keep the labels as a
+// fallback for builds that lack it. The "base" lookup is scoped to the
+// widgetbar because that value is generic enough to collide elsewhere.
+const WL_BUTTON_JS = `(document.querySelector('[data-name="base-watchlist-widget-button"]')
+  || document.querySelector('[class*="widgetbar"] [data-name="base"]')
   || document.querySelector('[aria-label="Watchlist, details, and news"]')
   || document.querySelector('[aria-label="觀察清單、詳情和新聞"]')
   || document.querySelector('[aria-label^="Watchlist"]')

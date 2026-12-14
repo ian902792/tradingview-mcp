@@ -1,6 +1,7 @@
 # TradingView MCP Bridge
 
-[![MCP Toplist](https://mcptoplist.com/badge/glama%2Ftradesdontlie%2Ftradingview-mcp.svg)](https://mcptoplist.com/server/glama%2Ftradesdontlie%2Ftradingview-mcp)
+> [!NOTE]
+> **This is a maintained fork** of [tradesdontlie/tradingview-mcp](https://github.com/tradesdontlie/tradingview-mcp), updated for **TradingView Desktop 3.4.x** and the **Windows Microsoft Store** build. Upstream has not merged changes since July 2026; this fork merges the important open fixes and adds its own. See [About this fork](#about-this-fork) and [CHANGELOG.md](CHANGELOG.md).
 
 Personal AI assistant for your TradingView Desktop charts. Connects Claude Code to your locally running TradingView app via Chrome DevTools Protocol for AI-assisted chart analysis, Pine Script development, and workflow automation.
 
@@ -15,6 +16,30 @@ Personal AI assistant for your TradingView Desktop charts. Connects Claude Code 
 
 > [!CAUTION]
 > This tool accesses undocumented internal TradingView APIs via the Electron debug interface. These can change or break without notice in any TradingView update. Pin your TradingView Desktop version if stability matters to you.
+
+## Chart protection
+
+**The assistant never changes one of your protected charts without your yes.** List those charts in `state/protected-layouts.json`; every other chart, and every read, is free. Before a tool changes anything, it checks which layout is actually loaded in the tab it acts on (not just the URL); on a protected chart it is refused until you say yes, and the assistant then passes `user_approved: true`.
+
+To protect charts, copy [`protected-layouts.example.json`](protected-layouts.example.json) to `state/protected-layouts.json` and list their IDs (from `https://www.tradingview.com/chart/<id>/`) or name patterns. The `state/` folder is ignored by Git. Details: [docs/LAYOUT_SAFETY.md](docs/LAYOUT_SAFETY.md).
+
+## About this fork
+
+Tested against TradingView Desktop **3.4.1** (Windows, Microsoft Store build). Highlights:
+
+- **Windows Store build works out of the box.** TradingView for Windows now ships only through the Microsoft Store, and Store apps can't be started with command-line flags the usual way. This fork starts it through Windows' app-activation API, which passes the debug-port flag and keeps your normal login. Run `scripts\create_shortcut.ps1` once to get a **TradingView (CDP)** shortcut.
+- **Follows the tab you're looking at.** Tools act on the active TradingView tab, even after you switch tabs. `tab_list` / `tab_switch` match the tab bar.
+- **`quote_get` for any symbol** from TradingView's quote feed, with bid/ask and previous close, without switching your chart.
+- **Strategy tools that read the right strategy**, including when the chart has hidden copies. Full trade list with long/short, open trades flagged, exact initial capital, correctly scaled percentages.
+- **Pine tools fixed for 3.4**: they find the on-screen editor, detect the icon-only "Add to chart" button, and refuse to overwrite unsaved or saved scripts by accident.
+- **`tv_launch` never kills a working session**, and every CDP call has a timeout so a hung TradingView can't freeze your AI client.
+- **Safer**: no self-update tool or GitHub phone-home, injection-safe tool inputs, `"false"` no longer read as true (that used to delete all alerts), 0 npm audit findings.
+- **`morning_brief`** watchlist scan from [LewisWJackson/tradingview-mcp-jackson](https://github.com/LewisWJackson/tradingview-mcp-jackson), with its path checks fixed for Windows.
+- **Chart protection.** Your protected charts change only with your yes; everything else works. See [Chart protection](#chart-protection).
+
+### The debug port, in one paragraph
+
+The server talks to TradingView Desktop over its Chrome DevTools debug port (9222), which is **off by default**. TradingView must be **fully closed** (including the system-tray icon) and then started with `--remote-debugging-port=9222`; a normal restart closes the port again. Use the launchers below, the **TradingView (CDP)** shortcut, or just ask your assistant to run `tv_launch`. Check it with http://127.0.0.1:9222/json/version. While the port is open, any program on your computer can control TradingView (it only listens on 127.0.0.1); close TradingView when you're done on a shared machine.
 
 ## How It Works (and why it's safe to run)
 
@@ -83,9 +108,9 @@ Or follow the manual steps below.
 ### 1. Install
 
 ```bash
-git clone https://github.com/tradesdontlie/tradingview-mcp.git
+git clone https://github.com/PlanTriggerTrade-code/tradingview-mcp.git
 cd tradingview-mcp
-npm install
+npm ci
 ```
 
 ### 2. Launch TradingView with CDP
@@ -108,10 +133,15 @@ TradingView Desktop must be running with Chrome DevTools Protocol enabled on por
 ./scripts/launch_tv_debug_mac.sh
 ```
 
-**Windows:**
+**Windows** (Microsoft Store or installer build): make a one-time **TradingView (CDP)** shortcut on your Desktop and Start Menu, and always start TradingView from it:
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\create_shortcut.ps1
+```
+Or run a launcher directly:
 ```bash
 scripts\launch_tv_debug.bat
 ```
+Both detect the Store build and start it through COM app activation (`scripts\launch_tv_debug_store.ps1`): Store apps can't be started from their install folder, and Start-menu launches drop the flag. No admin rights needed.
 
 **Linux:**
 ```bash
@@ -229,7 +259,9 @@ Claude reads [`CLAUDE.md`](CLAUDE.md) automatically when working in this project
 | "Draw a level at 24500" | `draw_shape` (horizontal_line) |
 | "Take a screenshot" | `capture_screenshot` |
 
-## Tool Reference (78 MCP tools)
+## Tool Reference (87 MCP tools)
+
+> All tools work. On a protected chart, tools that change it need `user_approved: true` (see [Chart protection](#chart-protection)). The chart-protection tools (`layout_safety_inspect`, `study_inputs_get`, `strategy_trades_get`, `pine_development_*`) and the tool classes are in [docs/LAYOUT_SAFETY.md](docs/LAYOUT_SAFETY.md).
 
 ### Chart Reading
 
@@ -239,6 +271,7 @@ Claude reads [`CLAUDE.md`](CLAUDE.md) automatically when working in this project
 | `data_get_study_values` | Read current RSI, MACD, BB, EMA values from all indicators | ~500B |
 | `quote_get` | Get latest price, OHLC, volume | ~200B |
 | `data_get_ohlcv` | Get price bars. **Use `summary: true`** for compact stats | 500B (summary) / 8KB (100 bars) |
+| `data_export_ohlcv` | Write every loaded bar to a CSV file (no 500-bar cap); load history first with `chart_set_visible_range` | ~300B |
 
 ### Custom Indicator Data (Pine Drawings)
 
@@ -355,6 +388,8 @@ The key flag: `--remote-debugging-port=9222`
 ```bash
 # Requires TradingView running with --remote-debugging-port=9222
 npm test
+# Layout guard tests only (no TradingView connection)
+npm run test:safety
 ```
 
 29 tests covering: Pine Script static analysis, server-side compilation, and CLI routing.
@@ -365,12 +400,16 @@ npm test
 Claude Code  ←→  MCP Server (stdio)  ←→  CDP (default port 9222)  ←→  TradingView Desktop (Electron)
 ```
 
-- **Transport**: MCP over stdio (84 tools) + CLI (`tv` command, 30 commands with 66 subcommands)
+- **Transport**: MCP over stdio (87 tools) + CLI (`tv` command, 30 commands with 66 subcommands)
 - **Connection**: Chrome DevTools Protocol on localhost, default port 9222 (override with `TV_CDP_PORT` / `CDP_PORT`; the author's desktop runs on 9223)
 - **Streaming**: Poll-and-diff loop with deduplication, JSONL output to stdout
 - **No dependencies** beyond `@modelcontextprotocol/sdk` and `chrome-remote-interface`
 
 ## Attributions
+
+- Original project: [tradesdontlie/tradingview-mcp](https://github.com/tradesdontlie/tradingview-mcp) (MIT).
+- `morning_brief`, `session_save`, `session_get` and `rules.example.json`: [LewisWJackson/tradingview-mcp-jackson](https://github.com/LewisWJackson/tradingview-mcp-jackson) (MIT).
+- Merged upstream pull requests are listed in [CHANGELOG.md](CHANGELOG.md).
 
 This project is not affiliated with, endorsed by, or associated with:
 - **TradingView Inc.** — TradingView is a trademark of TradingView Inc.
