@@ -132,8 +132,14 @@ export async function getClient() {
   return checked(client);
 }
 
+// Checked once per page: after our own write the tab bar lags behind the page, so checking again
+// would refuse a change that already happened. A reconnect to another page is checked again.
+let identifiedTarget = null;
 async function checked(c) {
-  if (identifiedRequired && !pinned) await assertActiveTabIdentified();
+  if (identifiedRequired && !pinned && targetInfo?.id !== identifiedTarget) {
+    await assertActiveTabIdentified();
+    identifiedTarget = targetInfo?.id;
+  }
   return c;
 }
 
@@ -255,7 +261,7 @@ export async function assertActiveTabIdentified() {
   }
 }
 
-// The CLI sets this before a command that changes a chart; the first connection is then checked.
+// The CLI sets this before a command that changes a chart; the page is then checked before the write.
 let identifiedRequired = false;
 export function requireIdentifiedTab() { identifiedRequired = true; }
 

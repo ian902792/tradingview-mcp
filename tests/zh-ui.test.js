@@ -792,3 +792,28 @@ test('an unloaded other tab does not stop a change on the active one', async () 
     assert.ok(fake.log.some(l => l.kind === 'evaluate' && l.expression.includes('setSymbol')));
   } finally { await fake.close(); }
 });
+
+// ── Fourth review: the tab bar updates later than the page ──
+
+test('a symbol change is checked once, before the write, not again while the tab bar lags', async () => {
+  let fake;
+  const wrote = () => fake.log.some(l => l.kind === 'evaluate' && l.expression.includes('setSymbol'));
+  const page_ = { layout: 'Two', get symbol() { return wrote() ? 'NASDAQ:MSFT' : 'NASDAQ:AAPL'; } };
+  // The tab bar keeps showing AAPL for the whole command.
+  fake = await desktop({ layout: 'Two', symbol: 'AAPL' }, { p1: page_ });
+  try {
+    const r = await runCli(['symbol', 'MSFT'], fake.port);
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(fake.log.filter(l => l.kind === 'evaluate' && l.expression.includes('setSymbol')).length, 1);
+    assert.equal(fake.log.filter(l => l.kind === 'evaluate' && l.expression.includes('.tab.active') && l.expression.includes('twins')).length, 1);
+  } finally { await fake.close(); }
+});
+
+test('every MCP tool call is checked again', async () => {
+  let checks = 0;
+  const active = { follow: async () => {}, confirm: async () => { checks++; }, evaluate: async () => ({ url: 'https://www.tradingview.com/chart/free1/', uid: 'free1', name: 'x', state: {} }), targetId: async () => 't', pin() {}, unpin() {} };
+  for (const want of [1, 2]) {
+    await chartGate('chart_set_symbol', {}, { active, root: stateDir });
+    assert.equal(checks, want);
+  }
+});
