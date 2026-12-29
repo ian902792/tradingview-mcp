@@ -30,8 +30,14 @@ const guardedJs = (protection, js) => `(function(){ ${UNWRAP}
   var broker;
   try {
     var t = ${API}.trading && ${API}.trading();
-    if (!t || !t._activeBroker) broker = 'unreadable';
-    else { var b = f(t._activeBroker); if (b !== null) { var i = f(b.metainfo()); if (!i || i.id !== 'REPLAYBROKER') broker = (i && i.id) || 'unknown'; } }
+    // With no broker the live app holds a plain null in _activeBroker, not a wrapped one.
+    if (!t || !('_activeBroker' in t)) broker = 'unreadable';
+    else {
+      var sw = f(t._switchingBroker), pick = f(t._isPickingDefaultBrokerPending), b = f(t._activeBroker);
+      if (sw === true || pick === true) return { refused: 'switching' };
+      if (b === null) { if (sw !== false || pick !== false) broker = 'unreadable'; }
+      else { var i = f(b.metainfo()); if (!i || i.id !== 'REPLAYBROKER') broker = (i && i.id) || 'unknown'; }
+    }
   } catch (e) { broker = 'unreadable: ' + e.message; }
   if (broker) return { refused: 'broker', id: broker };
   return Promise.resolve(${js}).then(function(v){ return { value: v }; });
@@ -40,6 +46,7 @@ const guardedJs = (protection, js) => `(function(){ ${UNWRAP}
 const REFUSALS = {
   layout: r => `Wrong layout: the drill only runs on "STL 重播練習" (${DRILL_LAYOUT_ID}); this tab has ${r.uid ?? 'an unknown layout'}. Open that layout first.`,
   protected: r => `Refused: the layout "${r.name}" is on the protected list.`,
+  switching: () => 'Refused: TradingView is switching or choosing a broker in this tab. Try again shortly.',
   broker: r => `Refused: a broker may be connected in this tab (${r.id}). Replay would cut that connection; disconnect it in the Trading Panel first.`,
 };
 

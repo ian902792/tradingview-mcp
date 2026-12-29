@@ -79,7 +79,7 @@ function makePage({ ranges = {}, broker = null, layout = DRILL_LAYOUT_ID } = {})
     TradingViewApi: {
       _replayApi: replay, chart,
       _chartWidgetCollection: { metaInfo: { uid: { value: () => p.layout }, name: { value: () => 'STL 重播練習' } } },
-      trading: () => ({ _activeBroker: { value: () => p.broker } }),
+      trading: () => p.trading(),
     },
   };
   const context = vm.createContext({ window, document: { querySelector: () => null, querySelectorAll: () => [] }, setTimeout, clearTimeout });
@@ -88,6 +88,8 @@ function makePage({ ranges = {}, broker = null, layout = DRILL_LAYOUT_ID } = {})
     const v = await vm.runInContext(expr, context);
     return v === undefined ? undefined : JSON.parse(JSON.stringify(v));
   };
+  // As seen on the live desktop: a plain null when no broker is connected.
+  p.trading = () => ({ _activeBroker: p.broker, _switchingBroker: false, _isPickingDefaultBrokerPending: false });
   p.bar = () => m15[p.cursor];
   p.window = window;
   return p;
@@ -127,6 +129,29 @@ describe('replay drill start', () => {
     }
     const ok = await setup({ broker: { metainfo: () => ({ id: 'REPLAYBROKER' }) } });
     assert.equal((await ok.begin()).success, true);
+  });
+
+  it('reads the broker field as the live app holds it', async () => {
+    const flags = { _switchingBroker: false, _isPickingDefaultBrokerPending: false };
+    const wrapped = v => ({ value: () => v });
+    for (const [trading, refused] of [
+      [{ _activeBroker: null, ...flags }, null],
+      [{ _activeBroker: wrapped(null), ...flags }, null],
+      [{ _activeBroker: wrapped({ metainfo: () => ({ id: 'REPLAYBROKER' }) }), ...flags }, null],
+      [{ _activeBroker: wrapped({ metainfo: () => ({ id: 'IBKR' }) }), ...flags }, /IBKR/],
+      [{ ...flags }, /unreadable/],
+      [null, /unreadable/],
+      [{ _activeBroker: null }, /unreadable/],
+      [{ _activeBroker: null, ...flags, _switchingBroker: true }, /switching or choosing.*Try again/],
+      [{ _activeBroker: null, ...flags, _isPickingDefaultBrokerPending: true }, /switching or choosing/],
+    ]) {
+      rmSync(join(dir, 'drill'), { recursive: true, force: true });
+      const t = await setup();
+      t.page.trading = () => trading;
+      if (!refused) { assert.equal((await t.begin()).success, true); continue; }
+      await assert.rejects(() => t.begin(), refused);
+      assert.equal(t.page.sent.length, 0);
+    }
   });
 
   it('refuses a protected layout', async () => {
