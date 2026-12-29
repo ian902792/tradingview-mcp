@@ -228,6 +228,7 @@ tv layout list/switch
 tv pane list/layout/focus/symbol
 tv tab list/new/close/switch
 tv replay start/step/stop/status/autoplay/trade
+tv replay drill-start/drill-next/drill-finish
 tv stream quote/bars/values/lines/labels/tables/all
 tv ui click/keyboard/hover/scroll/find/eval/type/panel/fullscreen/mouse
 tv screenshot / discover / ui-state / range / scroll
@@ -285,7 +286,7 @@ Claude reads [`CLAUDE.md`](CLAUDE.md) automatically when working in this project
 | "Draw a level at 24500" | `draw_shape` (horizontal_line) |
 | "Take a screenshot" | `capture_screenshot` |
 
-## Tool Reference (87 MCP tools)
+## Tool Reference (90 MCP tools)
 
 > All tools work. On a protected chart, tools that change it need `user_approved: true` (see [Chart protection](#chart-protection)). The chart-protection tools (`layout_safety_inspect`, `study_inputs_get`, `strategy_trades_get`, `pine_development_*`) and the tool classes are in [docs/LAYOUT_SAFETY.md](docs/LAYOUT_SAFETY.md).
 
@@ -367,6 +368,9 @@ Read `line.new()`, `label.new()`, `table.new()`, `box.new()` output from any vis
 | `replay_trade` | Buy/sell/close positions |
 | `replay_status` | Check position, P&L, date |
 | `replay_stop` | Return to realtime |
+| `replay_drill_start` | Practice drill: load a question (see `skills/replay-practice`) |
+| `replay_drill_next` | Practice drill: fast-forward to the next event |
+| `replay_drill_finish` | Practice drill: save the record |
 
 ### Drawing, Alerts, UI Automation
 
@@ -429,7 +433,7 @@ than 9222/9223 are allowed.
 Claude Code  ←→  MCP Server (stdio)  ←→  CDP (default port 9222)  ←→  TradingView Desktop (Electron)
 ```
 
-- **Transport**: MCP over stdio (87 tools) + CLI (`tv` command, 30 commands with 66 subcommands)
+- **Transport**: MCP over stdio (90 tools) + CLI (`tv` command, 30 commands with 69 subcommands)
 - **Connection**: Chrome DevTools Protocol on localhost, default port 9222 (override with `TV_CDP_PORT` / `CDP_PORT`; the author's desktop runs on 9223)
 - **Streaming**: Poll-and-diff loop with deduplication, JSONL output to stdout
 - **No dependencies** beyond `@modelcontextprotocol/sdk` and `chrome-remote-interface`

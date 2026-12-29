@@ -9,6 +9,45 @@ You are guiding the user through replay-mode practice trading on TradingView.
 
 Steps that change the chart are refused on a protected chart: ask the user before passing `user_approved: true` (see `docs/LAYOUT_SAFETY.md`).
 
+## Before any practice
+
+Collapse TradingView's right-hand panel: it shows today's real price and news. (`replay_drill_start` does this itself.)
+
+## Drill: fast-forward, stop on events
+
+For question-by-question practice. The user places orders in TradingView's order panel; these tools never send one.
+
+**Needs:** the saved layout "STL 重播練習" (`1MToURvb`, left daily, right 15m) open in the active tab, and no broker connected. Opening replay disconnects a broker in that tab.
+
+**Question file:** `{"symbol":"NASDAQ:XXX","date":"YYYY-MM-DD","pivot":0,"stop":0,"close":0,"id":"optional"}`, with `future_daily.json` beside it: the following 60 trading days as `[{"date","high","low","close"}]`, on the same price basis as `close` in the question. The tools use it only to decide how far one jump may go and which days need 15m bars (without `close` they jump one day at a time). **Never open, read or show it.**
+
+1. `replay_drill_start` with `file`.
+2. Ask for the user's decision and a one-sentence reason, then `replay_drill_next` with `decision` and `reason`.
+3. After `end`, or when the user wants the next question: `replay_drill_finish`. A new question cannot start until the record is written (default `~/.tradingview-mcp/replay-drill/log.jsonl`). A recorded question needs `rerun: true`.
+
+**Keeping requests low:** quiet days are merged into one jump, actions that reach TradingView are at least 0.5 s apart (fixed), nothing runs unless the user asks, one question at a time, and a failure stops and is reported: do not loop or retry on your own, and do not batch questions.
+
+CLI: `tv replay drill-start --file q.json`, `drill-next --decision hold --reason "..."`, `drill-finish`.
+
+**Events** (all events of the same bar are reported together; "day" means a daily bar):
+
+| Event | Before entry | Holding | After exit |
+|---|---|---|---|
+| `pivot` high reaches the pivot (once) | yes | | |
+| `stop` low reaches the stop (once per phase) | yes | yes | |
+| `target_2r` high reaches entry + 2 x (entry - question stop) | | yes | |
+| `day5_below_cost` 5th daily bar after entry closes below cost | | yes | |
+| `below_ema50` daily close crosses under the 50 EMA | yes | yes | |
+| `fill` / `trade_closed` new fill or closed trade | yes | yes | yes |
+| `quiet` 10 days with no event | yes | yes | yes |
+| `end` 60 trading days | yes | yes | yes |
+
+Close events are judged after the day's last 15m bar. Only long trades are supported (`unsupported_short` otherwise). `ema50` needs 50 daily bars of history; the result warns when it is short.
+
+**Play button instead of typing:** call `replay_drill_next` with `wait_play: true`; the user presses TradingView's play button to continue. The tool waits inside the page (no polling, default 300 s), switches native play off at once, but a few 15m bars (about 2 to 3) still go by; they are checked like any others, and an event inside them is reported with `overshoot: true`. Never use native autoplay to fast-forward.
+
+A warning with `missed_by_day_jump` (or `jump_overshot`) means an event was only found after a multi-day jump: tell the user plainly.
+
 ## Step 1: Setup
 
 1. `chart_set_symbol` — set the desired symbol

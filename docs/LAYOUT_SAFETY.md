@@ -140,6 +140,9 @@ Copy [`protected-layouts.example.json`](../protected-layouts.example.json) to
 | `replay_autoplay` | checked | Moves replay. |
 | `replay_stop` | checked | Ends replay. |
 | `replay_trade` | checked | Places replay trades. |
+| `replay_drill_start` | checked | Loads a drill question into the practice layout and starts replay. |
+| `replay_drill_next` | checked | Fast-forwards replay to the next event. |
+| `replay_drill_finish` | account | Appends the drill record to a local file. |
 | `layout_switch` | checked | Loads another layout into the tab (discarding unsaved changes of the one it leaves). |
 | `ui_evaluate` | checked | Runs JavaScript in the tab. |
 | `ui_click` | checked | Clicks in the tab. |

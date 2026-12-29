@@ -1,6 +1,6 @@
 # TradingView MCP — Claude Instructions
 
-87 tools for reading and controlling a live TradingView Desktop chart via CDP (default port 9222; override with `TV_CDP_PORT`/`CDP_PORT` — on this Mac the live desktop listens on 9223), plus 8 chart-protection tools. Tools act on the tab that's active in TradingView's tab bar.
+90 tools for reading and controlling a live TradingView Desktop chart via CDP (default port 9222; override with `TV_CDP_PORT`/`CDP_PORT` — on this Mac the live desktop listens on 9223), plus 8 chart-protection tools. Tools act on the tab that's active in TradingView's tab bar.
 
 ## Chart protection (read first)
 
@@ -86,6 +86,8 @@ Use `study_filter` parameter to target a specific indicator by name substring (e
 4. `replay_trade` with `action: "buy"/"sell"/"close"` → execute trades
 5. `replay_status` → check position, P&L, current date
 6. `replay_stop` → return to realtime
+
+Drill (fast-forward, stop on events): `replay_drill_start` → `replay_drill_next` → `replay_drill_finish`; see `skills/replay-practice/SKILL.md`. Never read or show `future_daily.json`.
 
 ### "Screen multiple symbols"
 - `batch_run` with `symbols: ["ES1!", "NQ1!", "YM1!"]` and `action: "screenshot"` or `"get_ohlcv"`

@@ -484,7 +484,15 @@ export async function getBottomBar() {
   return verifyAndReturn(KNOWN_PATHS.bottomWidgetBar, 'Bottom Widget Bar');
 }
 
+// _replayApi is empty until replayApi() has loaded it (verified on the zh-TW desktop, 2026-12).
+export const LOAD_REPLAY_JS = `(async function() {
+  var api = window.TradingViewApi;
+  if (api && typeof api.replayApi === 'function') await api.replayApi();
+  return true;
+})()`;
+
 export async function getReplayApi() {
+  await evaluate(LOAD_REPLAY_JS, { awaitPromise: true });
   return verifyAndReturn(KNOWN_PATHS.replayApi, 'Replay API');
 }
 

@@ -2,6 +2,7 @@
  * Core replay mode logic.
  */
 import { evaluate as _evaluate, getReplayApi as _getReplayApi } from '../connection.js';
+import { pace } from './pace.js';
 
 export const VALID_AUTOPLAY_DELAYS = [100, 143, 200, 300, 1000, 2000, 3000, 5000, 10000];
 
@@ -31,9 +32,9 @@ export async function start({ date, _deps } = {}) {
   if (date) {
     const ts = new Date(date).getTime();
     if (isNaN(ts)) throw new Error(`Invalid date: "${date}". Use YYYY-MM-DD format.`);
-    await evaluate(`${rp}.selectDate(${ts}).then(function() { return 'ok'; })`);
+    await pace(() => evaluate(`${rp}.selectDate(${ts}).then(function() { return 'ok'; })`));
   } else {
-    await evaluate(`${rp}.selectFirstAvailableDate()`);
+    await pace(() => evaluate(`${rp}.selectFirstAvailableDate()`));
   }
 
   // Poll until replay is fully initialized: isReplayStarted AND currentDate is set.
@@ -62,7 +63,7 @@ export async function step({ _deps } = {}) {
   const started = await evaluate(wv(`${rp}.isReplayStarted()`));
   if (!started) throw new Error('Replay is not started. Use replay_start first.');
   const before = await evaluate(wv(`${rp}.currentDate()`));
-  await evaluate(`${rp}.doStep()`);
+  await pace(() => evaluate(`${rp}.doStep()`));
   // doStep() is async internally — currentDate takes ~500ms to update.
   // Poll until it changes or timeout after 3s.
   let currentDate = before;

@@ -1,7 +1,7 @@
 /**
  * Core health/discovery/launch logic.
  */
-import { getClient, getTargetInfo, evaluate, CDP_HOST, CDP_PORT, assertCdpAllowed } from '../connection.js';
+import { getClient, getTargetInfo, evaluate, LOAD_REPLAY_JS, CDP_HOST, CDP_PORT, assertCdpAllowed } from '../connection.js';
 import { ON_SCREEN_JS, EDITOR_READY_JS } from './pine.js';
 import { LABELS, escapeRe, containsSource, exactSource } from './labels.js';
 import { existsSync, cpSync, rmSync, readdirSync } from 'fs';
@@ -49,6 +49,7 @@ export async function healthCheck() {
 }
 
 export async function discover() {
+  try { await evaluate(LOAD_REPLAY_JS, { awaitPromise: true }); } catch { /* reported below */ }
   const paths = await evaluate(`
     (function() {
       var results = {};
@@ -108,6 +109,7 @@ export const KEY_BUTTON_PATTERNS = Object.freeze({
 });
 
 export async function uiState() {
+  try { await evaluate(LOAD_REPLAY_JS, { awaitPromise: true }); } catch { /* reported below */ }
   const state = await evaluate(`
     (function() {
       var ui = {};
