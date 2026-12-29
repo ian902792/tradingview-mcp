@@ -359,6 +359,19 @@ describe('review: finish only saves this replay', () => {
     assert.equal(t.page.startSubs.length, 0);
   });
 
+  it('fails to start when replay closes before the watch is set, leaving no token', async () => {
+    const t = await setup();
+    const run = t._deps.evaluate;
+    const evaluate = async expr => {
+      if (expr.includes('__drillUnwatch')) t.page.started = false;
+      return run(expr);
+    };
+    await assert.rejects(() => t.begin({ _deps: { ...t._deps, evaluate } }), /closed while the question was opening/);
+    assert.equal(t.page.window.__drillAttempt ?? null, null);
+    assert.equal(t.page.startSubs.length, 0);
+    await assert.rejects(() => t.next(), /No drill in progress/);
+  });
+
   it('keeps a single replay subscription across questions', async () => {
     const t = await started();
     await finish({ _deps: t._deps });

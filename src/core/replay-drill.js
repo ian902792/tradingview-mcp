@@ -57,6 +57,7 @@ const watchReplayJs = (attempt) => `(function(){ var w = ${API}._replayApi.isRep
   var on = function(v) { if (v) return; window.__drillAttempt = null; window.__drillUnwatch(); };
   window.__drillUnwatch = function(){ w.unsubscribe(on); window.__drillUnwatch = null; };
   w.subscribe(on);
+  if (!w.value()) { window.__drillUnwatch(); window.__drillAttempt = null; throw new Error('Replay was closed while the question was opening. Start it again.'); }
   window.__drillAttempt = ${JSON.stringify(attempt)};
   return true;
 })()`;
