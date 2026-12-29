@@ -6,7 +6,7 @@
  */
 import { evaluate } from '../connection.js';
 import { words, containsSource, exactSource, UNTITLED_SOURCE } from './labels.js';
-import { FIND_RUN_BUTTON, ON_SCREEN_JS } from './pine.js';
+import { FIND_RUN_BUTTON_PRESENT, ON_SCREEN_JS } from './pine.js';
 import { WL_BUTTON_JS } from './watchlist.js';
 import { probeShell, probeLanding } from './tab.js';
 
@@ -21,8 +21,8 @@ export const PAGE_CHECKS = [
   { id: 'pine_title', feature: 'Pine 腳本標題與選單', container: EDITOR, closed: PINE_CLOSED,
     selectors: ['[data-qa-id="pine-script-title-button"]'] },
   { id: 'pine_save_button', feature: 'Pine 儲存狀態', container: EDITOR, closed: PINE_CLOSED,
-    selectors: ['[data-qa-id="pine-script-save-button"]'] },
-  { id: 'pine_run_button', feature: 'Pine 新增到圖表／圖表更新', container: EDITOR, closed: PINE_CLOSED, find: FIND_RUN_BUTTON },
+    selectors: ['[data-qa-id="pine-script-save-button"]', '[data-qa-id="pine-script-save-pending-button"]'] },
+  { id: 'pine_run_button', feature: 'Pine 新增到圖表／圖表更新', container: EDITOR, closed: PINE_CLOSED, find: FIND_RUN_BUTTON_PRESENT },
   // Saved scripts only; an untitled script has no version selector.
   { id: 'pine_version', feature: 'Pine 版本選單', container: EDITOR, closed: PINE_CLOSED, untitledOnly: '未命名腳本本來就沒有版本選單',
     selectors: ['button', '[class*="button"]'], attr: ['data-tooltip', 'title'], pattern: containsSource('selectVersion') },

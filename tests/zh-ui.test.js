@@ -14,8 +14,8 @@ import { join } from 'node:path';
 import { startFakeCdp } from './helpers/fake-cdp.js';
 import { exactSource, containsSource, menuSource, sectionAliases, words, UNTITLED_SOURCE } from '../src/core/labels.js';
 import {
-  CLICK_PINE_BUTTON, EDITOR_STATE_JS, FIND_MONACO, ON_SCREEN_JS, FIND_RUN_BUTTON, menuItemJS, flyoutItemRectJS, assertBufferReplaceable,
-  REMEMBER_DIALOGS_JS, SAVE_DIALOG_JS, CONFIRM_SAVE_JS, UNSAVED_PROMPT_JS,
+  CLICK_PINE_BUTTON, EDITOR_STATE_JS, FIND_MONACO, ON_SCREEN_JS, FIND_RUN_BUTTON, FIND_RUN_BUTTON_PRESENT, menuItemJS, flyoutItemRectJS, assertBufferReplaceable,
+  SAVE_DIALOG_JS, CONFIRM_SAVE_JS, UNSAVED_PROMPT_JS,
 } from '../src/core/pine.js';
 import { isNewTabTitle, matchTabs } from '../src/core/tab.js';
 import { tabMatch, identifyActivePage, TAB_LAYOUT_NAME_JS } from '../src/connection.js';
@@ -223,38 +223,44 @@ for (const [lang, add, not] of [['en', 'Add to chart', 'Do not add to chart'], [
 
 // ── Dialog clicks ──
 
-function dialog(buttons, { text = '', input = false } = {}) {
+// A dialog found by data-name, its buttons by data-qa-id.
+function qaDialog(dataName, ids) {
   const clicked = [];
-  const nodes = buttons.map(b => el(b, { onClick: () => clicked.push(b) }));
-  const field = { ...el(''), focus() {}, dispatchEvent() {} };
-  return { ...el(text), clicked, matches: () => false, querySelector: () => null,
-    querySelectorAll: sel => (sel === 'button' ? nodes : input ? [field] : []) };
+  const buttons = Object.fromEntries(ids.map(id => [`[data-qa-id="${id}"]`, el(id, { onClick: () => clicked.push(id) })]));
+  const d = { ...el(''), querySelector: sel => buttons[sel] || null };
+  const document = { querySelectorAll: sel => (sel === `[data-name="${dataName}"]` ? [d] : []) };
+  return { clicked, run: expression => vm.runInNewContext(expression, { document }) };
 }
 
-for (const [lang, ok, save, discard, ask] of [['en', 'OK', 'Save', "Don't save", 'You have unsaved changes'], ['zh-Hant', '確認', '儲存', '不儲存', '是否儲存此腳本？']]) {
-  const run = (dialogs, expression, window) => vm.runInNewContext(expression, { document: { querySelectorAll: () => dialogs }, window, Event: class {} });
+test('the name dialog is confirmed by its save button', () => {
+  const d = qaDialog('rename-dialog', ['save-btn', 'cancel-btn']);
+  assert.equal(d.run(SAVE_DIALOG_JS()), 'ready');
+  assert.equal(d.run(CONFIRM_SAVE_JS), true);
+  assert.deepEqual(d.clicked, ['save-btn']);
+  assert.equal(qaDialog('other', []).run(SAVE_DIALOG_JS()), 'none');
+});
 
-  test(`${lang}: saving only clicks inside the dialog the save opened`, () => {
-    const other = dialog([ok], { input: true }), pine = dialog([save], { input: true });
-    const window = {};
-    run([other], REMEMBER_DIALOGS_JS, window);
-    assert.equal(run([other], SAVE_DIALOG_JS(), window), 'none');
-    assert.equal(run([other, dialog([ok], { input: true })], SAVE_DIALOG_JS(), window), 'unidentified');
-    assert.equal(run([other, pine], SAVE_DIALOG_JS(), window), 'ready');
-    assert.equal(run([other, pine], CONFIRM_SAVE_JS, window), true);
-    assert.deepEqual([other.clicked, pine.clicked], [[], [save]]);
-  });
+test('the unsaved-changes dialog: discard only with force, never the ok (save) button', () => {
+  for (const [force, answer, button] of [[true, 'discarded', 'dontSave-btn'], [false, 'cancelled', 'cancel-btn']]) {
+    const d = qaDialog('warning-dialog', ['dontSave-btn', 'ok-btn', 'cancel-btn']);
+    assert.equal(d.run(UNSAVED_PROMPT_JS(force)), answer);
+    assert.deepEqual(d.clicked, [button]);
+  }
+  const other = qaDialog('warning-dialog', ['ok-btn', 'cancel-btn']);
+  assert.equal(other.run(UNSAVED_PROMPT_JS(true)), 'unidentified');
+  assert.deepEqual(other.clicked, ['cancel-btn']);
+});
 
-  test(`${lang}: discarding only clicks inside the new unsaved-changes dialog`, () => {
-    const other = dialog([discard], { text: ask }), prompt = dialog([discard], { text: ask });
-    const window = {};
-    run([other], REMEMBER_DIALOGS_JS, window);
-    assert.equal(run([other], UNSAVED_PROMPT_JS(true), window), null);
-    assert.equal(run([other, prompt], UNSAVED_PROMPT_JS(false), window), 'found');
-    assert.equal(run([other, prompt], UNSAVED_PROMPT_JS(true), window), 'discarded');
-    assert.deepEqual([other.clicked, prompt.clicked], [[], [discard]]);
-  });
-}
+test('a disabled add-to-chart button is present for selfcheck but not clickable', () => {
+  const button = { ...el(''), qa: true, disabled: true };
+  assert.equal(vm.runInNewContext(FIND_RUN_BUTTON, runPage({ button })), null);
+  assert.equal(vm.runInNewContext(FIND_RUN_BUTTON_PRESENT, runPage({ button })).el, button);
+});
+
+test('a save in flight counts as unsaved; selfcheck accepts either save button', () => {
+  assert.match(EDITOR_STATE_JS, /savePending \|\|/);
+  assert.equal(PAGE_CHECKS.find(c => c.id === 'pine_save_button').selectors.length, 2);
+});
 
 // ── Dialogs, panels, indicator sections, tv_ui_state ──
 
@@ -267,11 +273,9 @@ for (const [lang, c] of Object.entries({
     section: '技術指標', version: '未儲存版本', publish: '發表腳本', confirm: '新增前是否儲存此腳本？' },
 })) {
   test(`${lang}: dialog, panel and button words`, () => {
-    assert.match(c.save, re(exactSource('save', 'saveScript', 'ok')));
-    assert.doesNotMatch(c.saveLayout, re(exactSource('save', 'saveScript', 'ok')));
-    assert.match(c.discard, re(exactSource('dontSave')));
+    assert.match(c.save, re(exactSource('save', 'saveScript')));
+    assert.doesNotMatch(c.saveLayout, re(exactSource('save', 'saveScript')));
     assert.match(c.discard, re(exactSource('discardAndOpen')));
-    assert.match(c.prompt, re(containsSource('unsavedPrompt')));
     assert.match(c.create, re(exactSource('create')));
     for (const [key, word] of [['newLayoutName', c.name], ['watchlist', c.watch], ['addSymbol', c.add], ['alerts', c.alerts],
       ['tradingPanel', c.trading], ['saveBeforeAdding', c.confirm]]) assert.ok(words(key).includes(word), `${key}: ${word}`);
@@ -571,3 +575,84 @@ test('with no way to open the Pine editor the error names what is missing, at on
     assert.ok(Date.now() - started < 8000);
   } finally { await fake.close(); }
 });
+
+// ── Switching scripts with unsaved work, and the first save ──
+
+/** Editor that switches only once the unsaved-changes dialog is answered. */
+function switchFake({ title, saved = [], clean = false } = {}) {
+  const work = { editor_found: true, title, is_untitled: title === 'Untitled script', unsaved: !clean, pristine_template: false, line_count: 5 };
+  let state = work, warning = false, rename = false;
+  const answers = [];
+  const source = '//@version=6\nindicator("Other")';
+  return { answers, start: () => startFakeCdp({ respond: (e) => {
+    if (e.includes('return !!(m && m.onScreen)')) return true;
+    if (e.includes('pristine_template')) return state;
+    const prompt = e.match(/var b = (true|false) \?/);
+    if (prompt) {
+      if (!warning) return null;
+      warning = false;
+      const discard = prompt[1] === 'true';
+      answers.push(discard ? 'discard' : 'cancel');
+      if (discard) state = saved.length ? { ...work, title: 'Other', is_untitled: false, unsaved: false } : { ...work, title: 'Untitled script', is_untitled: true, unsaved: false, pristine_template: true };
+      return discard ? 'discarded' : 'cancelled';
+    }
+    if (e.includes('warning-dialog')) return warning;
+    if (e.includes('data-qa-id="save-btn"')) return true;
+    if (e.includes('data-qa-id="cancel-btn"')) { const was = rename; rename = false; if (was) answers.push('cancel-name'); return was; }
+    if (e.includes('rename-dialog')) return e.startsWith('!!') ? rename : rename ? 'ready' : 'none';
+    if (e.includes('pine-script-save-button')) { rename = true; return true; }
+    if (e.includes('rows[0].parentElement.click')) { warning = true; return true; }
+    if (e.includes('pine-facade/list')) return { scripts: saved };
+    if (e.includes('pine-facade/get')) return { source };
+    if (e.includes('getValue')) return source;
+    if (e.includes('roots[r]')) { warning = true; return { x: 1, y: 1 }; }
+    if (e.includes('return { x: r.x')) return { x: 1, y: 1 };
+    return true;
+  } }) };
+}
+
+for (const title of ['Untitled script', 'Desk Levels']) {
+  test(`pine new --force discards unsaved work in ${title} through the dialog`, async () => {
+    const page_ = switchFake({ title });
+    const fake = await page_.start();
+    try {
+      const r = await runCli(['pine', 'new', 'indicator', '--force'], fake.port);
+      assert.equal(JSON.parse(r.stdout).success, true, r.stderr);
+      assert.deepEqual(page_.answers, ['discard']);
+    } finally { await fake.close(); }
+  });
+
+  test(`pine open --force discards unsaved work in ${title} through the dialog`, async () => {
+    const page_ = switchFake({ title, saved: [{ id: 'USER;1', name: 'Other', version: '1' }] });
+    const fake = await page_.start();
+    try {
+      const r = await runCli(['pine', 'open', 'Other', '--force'], fake.port);
+      assert.equal(JSON.parse(r.stdout).success, true, r.stderr);
+      assert.deepEqual(page_.answers, ['discard']);
+    } finally { await fake.close(); }
+  });
+}
+
+test('a first save that does not register cancels the name dialog', async () => {
+  const page_ = switchFake({ title: 'Untitled script' });
+  const fake = await page_.start();
+  try {
+    const out = JSON.parse((await runCli(['pine', 'save'], fake.port)).stdout);
+    assert.equal(out.success, false);
+    assert.match(out.error, /cancelled/);
+    assert.deepEqual(page_.answers, ['cancel-name']);
+  } finally { await fake.close(); }
+});
+
+for (const [name, args] of [['new', ['pine', 'new', 'indicator']], ['open', ['pine', 'open', 'Other']]]) {
+  test(`pine ${name} without --force cancels the unsaved-changes dialog and reports it`, async () => {
+    // TradingView asks although the editor state read as clean.
+    const page_ = switchFake({ title: 'Desk Levels', clean: true, saved: [{ id: 'USER;1', name: 'Other', version: '1' }] });
+    const fake = await page_.start();
+    try {
+      const r = await runCli(args, fake.port);
+      assert.match(r.stderr + r.stdout, /Cancelled; nothing was changed/);
+      assert.deepEqual(page_.answers, ['cancel']);
+    } finally { await fake.close(); }
+  });
+}

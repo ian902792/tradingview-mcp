@@ -51,9 +51,6 @@ export const LABELS = Object.freeze({
   compileWord:     { en: ['compil'], zhHant: ['編譯'] },
 
   // Dialogs
-  ok:              { en: ['OK'], zhHant: ['確認'] },
-  unsavedPrompt:   { en: ['unsaved', 'save changes', 'not saved'], zhHant: ['未儲存', '是否儲存', '儲存變更'] },
-  dontSave:        { en: ["Don't save", 'Don’t save', 'Dont save', 'Discard', 'Discard changes', 'No'], zhHant: ['不儲存', '捨棄', '放棄更改', '否'] },
   discardAndOpen:  { en: ['Open anyway', "Don't save", 'Don’t save', 'Discard', 'Discard changes'],
     zhHant: ['不儲存', '捨棄', '放棄更改', '放棄', '仍然開啟'], zhHans: ['不保存', '放弃', '仍然打开'] }, // 仍然開啟 UNVERIFIED
   saveBeforeAdding: { en: ['Save this script before adding?'], zhHant: ['新增前是否儲存此腳本？'] },

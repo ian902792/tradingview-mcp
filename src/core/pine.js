@@ -64,13 +64,13 @@ export const FIND_MONACO = `
 // or text, still inside the editor. Never the Save button: that saved whatever script was open (#518).
 const RUN_BUTTON_SVG_PREFIX = 'm10.82 6.82';
 
-export const FIND_RUN_BUTTON = `
+const runButtonJS = (enabledOnly) => `
   (function findRunButton() {
     var onScreen = ${ON_SCREEN_JS};
     var find = ${ON_SCREEN_QUERY_JS};
     var box = find('[data-name="pine-dialog"]') || find('[class*="layout__area--bottom"]');
     if (!box) return null;
-    var usable = function(b) { return onScreen(b) && !b.disabled; };
+    var usable = function(b) { return onScreen(b) && !(${enabledOnly} && b.disabled); };
     var how = function(b) { return (b.getAttribute('title') || ${JSON.stringify(LABELS.addToChart.en[0])}).trim(); };
     var hit = Array.prototype.slice.call(box.querySelectorAll('[data-qa-id="add-script-to-chart"]')).find(usable);
     if (hit) return { el: hit, how: how(hit) };
@@ -85,6 +85,9 @@ export const FIND_RUN_BUTTON = `
     return hit ? { el: hit, how: how(hit) } : null;
   })()
 `;
+// To click it must be enabled; selfcheck only asks whether it is there (a syntax error disables it).
+export const FIND_RUN_BUTTON = runButtonJS(true);
+export const FIND_RUN_BUTTON_PRESENT = runButtonJS(false);
 
 
 // 'scripteditor' is the widget's registered name; activateScriptEditorTab()
@@ -220,6 +223,8 @@ export const EDITOR_STATE_JS = `
       var c = String(btns[k].className || '');
       if (c.indexOf('saveButton') !== -1 && /unsaved/.test(c)) { saveUnsaved = true; break; }
     }
+    // While a save is in flight the button swaps its data-qa-id: not saved yet.
+    var savePending = !!document.querySelector('[data-qa-id="pine-script-save-pending-button"]');
     var value = m ? m.editor.getValue() : null;
     var norm = value === null ? '' : value.replace(/\\r\\n/g, '\\n');
     var lineCount = value === null ? null : norm.split('\\n').length;
@@ -232,7 +237,7 @@ export const EDITOR_STATE_JS = `
     // A saved script reports "Unsaved version" once modified. An untitled script has no version
     // selector, so for it "unsaved" means: holds something other than the blank template.
     var isUnsavedVersion = new RegExp(${JSON.stringify(exactSource('unsavedVersion'))}, 'i').test(versionLabel || '');
-    var unsaved = isUntitled ? !pristine : (isUnsavedVersion || saveUnsaved);
+    var unsaved = savePending || (isUntitled ? !pristine : (isUnsavedVersion || saveUnsaved));
     return {
       editor_found: !!m,
       title: title,
@@ -294,42 +299,22 @@ export const flyoutItemRectJS = (key) => `
 `;
 
 // ── Dialogs ──
-// Only a dialog that appeared after our own click is ever touched: remember the ones already open,
-// then act inside exactly one new one.
-export const REMEMBER_DIALOGS_JS = `
-  (function() { window.__tvMcpDialogs = new Set(document.querySelectorAll('[role="dialog"]')); return true; })()
-`;
+// Neither has role="dialog"; both are found by data-name and their buttons by data-qa-id.
+const RENAME_DIALOG = `(${ON_SCREEN_QUERY_JS})('[data-name="rename-dialog"]')`;
+const WARNING_DIALOG = `(${ON_SCREEN_QUERY_JS})('[data-name="warning-dialog"]')`;
+const RENAME_OPEN_JS = `!!${RENAME_DIALOG}`;
+const WARNING_OPEN_JS = `!!${WARNING_DIALOG}`;
 
-const NEW_DIALOGS_JS = `function() {
-  var onScreen = ${ON_SCREEN_JS};
-  var seen = window.__tvMcpDialogs || new Set();
-  return Array.prototype.slice.call(document.querySelectorAll('[role="dialog"]'))
-    .filter(function(d) { return !seen.has(d) && onScreen(d) && !d.querySelector('[data-name="open-user-script-dialog"]') &&
-      !d.matches('[data-name="open-user-script-dialog"]'); });
-}`;
-
-const BUTTON_IN_JS = `function(dialog, source) {
-  var re = new RegExp(source, 'i');
-  return Array.prototype.slice.call(dialog.querySelectorAll('button')).filter(${ON_SCREEN_JS}).find(function(b) {
-    return re.test((b.textContent || '').trim()) || re.test(b.getAttribute('aria-label') || '');
-  }) || null;
-}`;
-
-// The name dialog of an untitled script: a new dialog with a text input and a Save button.
-// Returns 'none' (no new dialog), 'unidentified', or 'ready' after filling in the name.
+// The name dialog of an untitled script. Returns 'none', 'unidentified', or 'ready' after filling
+// in the name.
 export const SAVE_DIALOG_JS = (name) => `
   (function() {
-    var fresh = (${NEW_DIALOGS_JS})();
-    if (!fresh.length) return 'none';
-    var onScreen = ${ON_SCREEN_JS}, button = ${BUTTON_IN_JS};
-    var named = fresh.filter(function(d) {
-      return Array.prototype.some.call(d.querySelectorAll('input'), onScreen) && !!button(d, ${JSON.stringify(exactSource('save', 'saveScript'))});
-    });
-    if (named.length !== 1) return 'unidentified';
-    window.__tvMcpSaveDialog = named[0];
+    var d = ${RENAME_DIALOG};
+    if (!d) return 'none';
     var name = ${JSON.stringify(name || null)};
     if (name) {
-      var input = Array.prototype.slice.call(named[0].querySelectorAll('input')).find(onScreen);
+      var input = d.querySelector('input');
+      if (!input) return 'unidentified';
       input.focus();
       Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(input, name);
       input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -339,30 +324,43 @@ export const SAVE_DIALOG_JS = (name) => `
   })()
 `;
 
-export const CONFIRM_SAVE_JS = `
+const clickRenameJS = (id) => `
   (function() {
-    var d = window.__tvMcpSaveDialog;
-    var b = d && d.isConnected !== false && (${BUTTON_IN_JS})(d, ${JSON.stringify(exactSource('save', 'saveScript', 'ok'))});
-    if (!b) return false;
+    var d = ${RENAME_DIALOG};
+    var b = d && d.querySelector('[data-qa-id="${id}"]');
+    if (!b || b.disabled) return false;
     b.click();
     return true;
   })()
 `;
+export const CONFIRM_SAVE_JS = clickRenameJS('save-btn');
+export const CANCEL_SAVE_JS = clickRenameJS('cancel-btn');
 
-// The "unsaved changes" question after opening a script. Returns null (none), 'found' (left open),
-// 'discarded', or 'unidentified'.
+// "Save the script before switching?" Its ok-btn SAVES and is never clicked. Returns null (no
+// dialog), 'discarded' (only with `discard`), 'cancelled', or 'unidentified' (cancelled if possible).
 export const UNSAVED_PROMPT_JS = (discard) => `
   (function() {
-    var ask = new RegExp(${JSON.stringify(containsSource('unsavedPrompt'))}, 'i');
-    var asking = (${NEW_DIALOGS_JS})().filter(function(d) { return ask.test(d.textContent || ''); });
-    if (!asking.length) return null;
-    if (!${!!discard}) return 'found';
-    var b = asking.length === 1 && (${BUTTON_IN_JS})(asking[0], ${JSON.stringify(exactSource('dontSave'))});
-    if (!b) return 'unidentified';
+    var d = ${WARNING_DIALOG};
+    if (!d) return null;
+    var cancel = d.querySelector('[data-qa-id="cancel-btn"]');
+    var b = ${!!discard} ? d.querySelector('[data-qa-id="dontSave-btn"]') : cancel;
+    if (!b) { if (cancel) cancel.click(); return 'unidentified'; }
     b.click();
-    return 'discarded';
+    return ${!!discard} ? 'discarded' : 'cancelled';
   })()
 `;
+
+async function assertNoUnsavedPrompt() {
+  if (await evaluate(WARNING_OPEN_JS)) throw new Error('A TradingView warning dialog is already open. Answer it first; nothing was changed.');
+}
+
+/** Answers the dialog a switch of scripts raised: "don't save" with force, otherwise cancel. */
+async function answerUnsavedPrompt(force) {
+  const answer = await evaluate(UNSAVED_PROMPT_JS(force));
+  if (answer === 'cancelled') throw new Error('TradingView asked whether to save before switching. Cancelled; nothing was changed. Save first (pine_save) or pass force:true to discard.');
+  if (answer === 'unidentified') throw new Error('TradingView showed a warning without a "don\'t save" button. Nothing was discarded; check the editor.');
+  return answer;
+}
 
 const PICKER_OPEN_JS = `!!(${ON_SCREEN_QUERY_JS})('[data-name="open-user-script-dialog"]')`;
 
@@ -792,8 +790,8 @@ const CLICK_SAVE_BUTTON_JS = `
  */
 export async function save({ name } = {}) {
   const before = await getEditorState();
+  if (await evaluate(RENAME_OPEN_JS)) throw new Error('A name dialog is already open. Close it first; nothing was saved.');
 
-  await evaluate(REMEMBER_DIALOGS_JS);
   const byButton = await evaluate(CLICK_SAVE_BUTTON_JS);
   if (!byButton) {
     await openTitleMenu();
@@ -809,19 +807,23 @@ export async function save({ name } = {}) {
     await delay(200);
     dialog = await evaluate(SAVE_DIALOG_JS(name));
   }
-  if (dialog === 'unidentified') throw new Error('A dialog opened that is not recognisably the Pine save dialog. Nothing in it was clicked.');
+  let confirmed = false;
   if (dialog === 'ready') {
     await delay(200);
-    if (!await evaluate(CONFIRM_SAVE_JS)) throw new Error('The Save dialog appeared but its Save button was not found — the dialog is still open.');
+    confirmed = await evaluate(CONFIRM_SAVE_JS);
   }
 
-  let after = null;
-  for (let i = 0; i < 30; i++) {
+  let after = null, saved = false;
+  for (let i = 0; i < 30 && (dialog === 'none' || confirmed); i++) {
     await delay(200);
     after = await evaluate(EDITOR_STATE_JS);
-    if (after && !after.unsaved && after.version_label && !new RegExp(exactSource('unsavedVersion'), 'i').test(after.version_label)) break;
+    // An untitled script is saved once it has a version or a name of its own.
+    saved = !!(after && !after.unsaved && (!before.is_untitled || after.version_label || !after.is_untitled))
+      && !(dialog === 'ready' && await evaluate(RENAME_OPEN_JS));
+    if (saved) break;
   }
-  const saved = !!(after && !after.unsaved);
+  // Never leave the name dialog on screen after a failure.
+  const cancelled = !saved && await evaluate(CANCEL_SAVE_JS);
 
   return {
     success: saved,
@@ -829,7 +831,7 @@ export async function save({ name } = {}) {
     title: after?.title ?? before.title,
     version_label: after?.version_label ?? null,
     was_unsaved: before.unsaved,
-    ...(saved ? {} : { error: 'Save did not register — the version selector still shows "Unsaved version". Check the editor for an error message.' }),
+    ...(saved ? {} : { error: `Save did not register.${cancelled ? ' The name dialog was cancelled.' : ''} Check the editor for an error message.` }),
   };
 }
 
@@ -913,6 +915,7 @@ export async function newScript({ type = 'indicator', force = false } = {}) {
     throw new Error(`Refusing to create a new script: the editor has unsaved changes in "${state.title || LABELS.untitledScript.en[0]}" ` +
       `(${state.line_count} lines). Save them first (pine_save) or pass force:true to discard them.`);
   }
+  await assertNoUnsavedPrompt();
 
   await openTitleMenu();
   const createNew = await evaluate(menuItemJS('createNew', 'rect'));
@@ -939,8 +942,10 @@ export async function newScript({ type = 'indicator', force = false } = {}) {
   let after = null;
   for (let i = 0; i < 25; i++) {
     await delay(200);
+    if (await answerUnsavedPrompt(force)) continue;
     after = await evaluate(EDITOR_STATE_JS);
-    if (after && after.is_untitled && after.line_count !== null && after.line_count < 20) {
+    // Discarding work: only the blank template proves the editor really switched.
+    if (after && after.is_untitled && after.line_count !== null && after.line_count < 20 && (!state.unsaved || after.pristine_template)) {
       return {
         success: true,
         type: kind.toLowerCase(),
@@ -995,6 +1000,7 @@ export async function openScript({ name, force = false } = {}) {
     return { success: true, name: match.name, script_id: match.id, version: match.version, title: state.title, lines: state.line_count, already_open: true, opened: true, source: 'ui' };
   }
 
+  await assertNoUnsavedPrompt();
   await openTitleMenu();
   const clicked = await evaluate(menuItemJS('openScript', 'click'));
   if (!clicked) {
@@ -1009,7 +1015,6 @@ export async function openScript({ name, force = false } = {}) {
   }
   if (!dialogSeen) throw new Error('The "Open my script" dialog did not appear.');
 
-  await evaluate(REMEMBER_DIALOGS_JS);
   // The picker is virtualized. Filter before locating its exact name row,
   // and click the row container, not a nested text span.
   const picked = await evaluateAsync(`(async()=>{
@@ -1028,18 +1033,18 @@ export async function openScript({ name, force = false } = {}) {
   })()`);
   if (!picked) throw new Error('Saved-script row was not selected');
 
+  const closePicker = () => evaluate(`(function() { var b = document.querySelector('[data-name="open-user-script-dialog"] [data-qa-id="close"]'); if (b) b.click(); return !!b; })()`);
   let after = null;
-  for (let i = 0; i < 25; i++) {
-    await delay(200);
-    // If TradingView asks about discarding unsaved changes, honour force; otherwise leave it for the user.
-    const prompt = await evaluate(UNSAVED_PROMPT_JS(force));
-    if (prompt === 'found') throw new Error('TradingView is asking about unsaved changes — dialog left open for you to decide.');
-    if (prompt === 'unidentified') throw new Error('TradingView is asking about unsaved changes, but its "don\'t save" button could not be identified. Nothing was clicked.');
-    after = await evaluate(EDITOR_STATE_JS);
-    if (after && after.title === match.name && await sourceMatches()) break;
+  try {
+    for (let i = 0; i < 25; i++) {
+      await delay(200);
+      if (await answerUnsavedPrompt(force)) continue;
+      after = await evaluate(EDITOR_STATE_JS);
+      if (after && after.title === match.name && await sourceMatches()) break;
+    }
+  } finally {
+    await closePicker();
   }
-
-  await evaluate(`(function() { var b = document.querySelector('[data-name="open-user-script-dialog"] [data-qa-id="close"]'); if (b) b.click(); return !!b; })()`);
 
   if (!after || after.title !== match.name || !await sourceMatches()) {
     throw new Error(`Clicked "${match.name}" but the editor title is "${after?.title}" — open did not complete.`);
