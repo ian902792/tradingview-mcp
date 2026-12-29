@@ -5,6 +5,7 @@ register('ui', {
   description: 'UI automation tools (click, keyboard, hover, scroll, find, eval, type, panel, fullscreen, mouse)',
   subcommands: new Map([
     ['click', {
+      changesChart: true,
       description: 'Click a UI element',
       options: {
         by: { type: 'string', short: 'b', description: 'Selector: aria-label, data-name, text, class-contains' },
@@ -13,6 +14,7 @@ register('ui', {
       handler: (opts) => core.click({ by: opts.by || 'text', value: opts.value }),
     }],
     ['keyboard', {
+      changesChart: true,
       description: 'Press a keyboard key or shortcut',
       options: {
         ctrl: { type: 'boolean', description: 'Hold Ctrl' },
@@ -39,6 +41,7 @@ register('ui', {
       handler: (opts) => core.hover({ by: opts.by || 'text', value: opts.value }),
     }],
     ['scroll', {
+      changesChart: true,
       description: 'Scroll the chart',
       options: {
         amount: { type: 'string', short: 'a', description: 'Scroll amount in pixels (default 300)' },
@@ -66,6 +69,7 @@ register('ui', {
       },
     }],
     ['type', {
+      changesChart: true,
       description: 'Type text into focused input',
       handler: (opts, positionals) => {
         if (!positionals[0]) throw new Error('Text required. Usage: tv ui type "hello"');
@@ -84,6 +88,7 @@ register('ui', {
       handler: () => core.fullscreen(),
     }],
     ['mouse', {
+      changesChart: true,
       description: 'Click at x,y coordinates',
       options: {
         right: { type: 'boolean', description: 'Right click' },

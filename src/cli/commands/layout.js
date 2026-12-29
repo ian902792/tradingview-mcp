@@ -9,6 +9,7 @@ register('layout', {
       handler: () => core.layoutList(),
     }],
     ['switch', {
+      changesChart: true,
       description: 'Switch to a saved layout by name or ID',
       handler: (opts, positionals) => {
         if (!positionals[0]) throw new Error('Layout name required. Usage: tv layout switch "My Layout"');

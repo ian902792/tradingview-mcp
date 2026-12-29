@@ -17,7 +17,7 @@ import { tmpdir } from 'node:os';
 // Expressions answering these keep the core functions going past their existence checks.
 // The Pine editor counts as found, so the Pine read tools go past their panel-opening wait.
 const fake = await startFakeCdp({
-  respond: (e) => (/^\s*typeof \(/.test(e) || (e.includes('findMonacoEditor') && /!==\s*null/.test(e)) ? true : undefined),
+  respond: (e) => (/^\s*typeof \(/.test(e) || e.includes('!!(m && m.onScreen)') ? true : undefined),
 });
 process.env.TV_CDP_HOST = '127.0.0.1';
 process.env.TV_CDP_PORT = String(fake.port);

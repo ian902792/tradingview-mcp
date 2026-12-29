@@ -5,6 +5,7 @@ register('replay', {
   description: 'Replay mode controls',
   subcommands: new Map([
     ['start', {
+      changesChart: true,
       description: 'Start replay mode',
       options: {
         date: { type: 'string', short: 'd', description: 'Start date (YYYY-MM-DD)' },
@@ -12,10 +13,12 @@ register('replay', {
       handler: (opts) => core.start({ date: opts.date }),
     }],
     ['step', {
+      changesChart: true,
       description: 'Advance one bar in replay',
       handler: () => core.step(),
     }],
     ['stop', {
+      changesChart: true,
       description: 'Stop replay and return to realtime',
       handler: () => core.stop(),
     }],
@@ -24,6 +27,7 @@ register('replay', {
       handler: () => core.status(),
     }],
     ['autoplay', {
+      changesChart: true,
       description: 'Toggle autoplay in replay mode',
       options: {
         speed: { type: 'string', short: 's', description: 'Autoplay delay in ms (lower = faster)' },
@@ -31,6 +35,7 @@ register('replay', {
       handler: (opts) => core.autoplay({ speed: opts.speed ? Number(opts.speed) : undefined }),
     }],
     ['trade', {
+      changesChart: true,
       description: 'Execute a trade in replay mode (buy, sell, close)',
       handler: (opts, positionals) => {
         if (!positionals[0]) throw new Error('Action required. Usage: tv replay trade buy');

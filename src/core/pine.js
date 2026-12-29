@@ -6,6 +6,14 @@
 import { evaluate, evaluateAsync, getClient } from '../connection.js';
 import { LABELS, words, escapeRe, exactSource, containsSource, menuSource, UNTITLED_SOURCE, DEFAULT_SCRIPT_TITLES } from './labels.js';
 
+// Is an element really on screen? A closed Pine editor leaves copies behind: one with no box at
+// all, and Monaco's overlay container with a zero-sized box under #overlap-manager-root.
+export const ON_SCREEN_JS = `function(e) {
+  if (!e || (e.closest && e.closest('#overlap-manager-root'))) return false;
+  var r = e.getBoundingClientRect();
+  return r.width > 0 && r.height > 0;
+}`;
+
 // ── Monaco finder (injected into TV page) ──
 export const FIND_MONACO = `
   (function findMonacoEditor() {
@@ -15,8 +23,9 @@ export const FIND_MONACO = `
     // (visible first) for the monacoEnv context, then pick the editor that is
     // actually on screen: reads and writes on a hidden editor silently miss the
     // one the user sees (#433). Seen on TradingView Desktop 3.4.1.
+    var onScreen = ${ON_SCREEN_JS};
     var cs = Array.prototype.slice.call(document.querySelectorAll('.monaco-editor.pine-editor-monaco'));
-    cs.sort(function(a, b) { return (b.offsetParent !== null) - (a.offsetParent !== null); });
+    cs.sort(function(a, b) { return onScreen(b) - onScreen(a); });
     for (var c = 0; c < cs.length; c++) {
       var el = cs[c], fiberKey = null;
       for (var i = 0; i < 20 && el; i++) {
@@ -34,9 +43,9 @@ export const FIND_MONACO = `
           var chosen = null;
           for (var e = 0; e < editors.length; e++) {
             var dom = editors[e].getDomNode && editors[e].getDomNode();
-            if (dom && dom.offsetParent !== null) { chosen = editors[e]; break; }
+            if (onScreen(dom)) { chosen = editors[e]; break; }
           }
-          return { editor: chosen || editors[editors.length - 1], env: env };
+          return { editor: chosen || editors[editors.length - 1], env: env, onScreen: !!chosen };
         }
         current = current.return;
       }
@@ -101,9 +110,10 @@ export const OPEN_EDITOR = `
 // Returns a promise on the Products path, so evaluate it with awaitPromise.
 export const CLICK_PINE_BUTTON = `
   (function() {
+    var onScreen = ${ON_SCREEN_JS};
     var isOpen = function() {
       return [...document.querySelectorAll('.monaco-editor.pine-editor-monaco, [data-qa-id="pine-script-title-button"]')]
-        .some(function(e) { return e.offsetParent !== null; });
+        .some(onScreen);
     };
     if (isOpen()) return;
     var btn = document.querySelector(${JSON.stringify(`[aria-label="${LABELS.pine.en[0]}"]`)})
@@ -130,17 +140,15 @@ export const CLICK_PINE_BUTTON = `
   })()
 `;
 
+// Monaco is ready only when the editor is on screen; hidden copies exist while it is closed.
+const EDITOR_READY_JS = `(function() { var m = ${FIND_MONACO}; return !!(m && m.onScreen); })()`;
+
 /**
  * Opens the Pine Editor panel and waits for Monaco to become available.
  * Returns true if editor is accessible, false on timeout.
  */
 export async function ensurePineEditorOpen() {
-  const already = await evaluate(`
-    (function() {
-      var m = ${FIND_MONACO};
-      return m !== null;
-    })()
-  `);
+  const already = await evaluate(EDITOR_READY_JS);
   if (already) return true;
 
   await evaluate(OPEN_EDITOR);
@@ -151,13 +159,13 @@ export async function ensurePineEditorOpen() {
   let remounted = false;
   for (let i = 0; i < 150; i++) {
     await new Promise(r => setTimeout(r, 200));
-    const ready = await evaluate(`(function() { return ${FIND_MONACO} !== null; })()`);
+    const ready = await evaluate(EDITOR_READY_JS);
     if (ready) return true;
     // Stale mount: Monaco DOM is present but its subtree carries no React
     // fiber keys, so FIND_MONACO can never succeed against it. Hide the bar
     // and reopen once to force a fresh React-attached mount.
     if (!remounted && i >= 15) {
-      const zombie = await evaluate(`!!document.querySelector('.monaco-editor.pine-editor-monaco')`);
+      const zombie = await evaluate(`[...document.querySelectorAll('.monaco-editor.pine-editor-monaco')].some(${ON_SCREEN_JS})`);
       if (zombie) {
         await evaluate(`
           (function() {

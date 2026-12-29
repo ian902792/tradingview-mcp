@@ -6,7 +6,7 @@
  */
 import { evaluate } from '../connection.js';
 import { words, containsSource, exactSource } from './labels.js';
-import { FIND_RUN_BUTTON } from './pine.js';
+import { FIND_RUN_BUTTON, ON_SCREEN_JS } from './pine.js';
 import { WL_BUTTON_JS } from './watchlist.js';
 import { probeShell, probeLanding } from './tab.js';
 
@@ -33,7 +33,7 @@ export const PAGE_CHECKS = [
   { id: 'alerts_button', feature: '快訊面板', selectors: ['[data-name="alerts"]', '[data-name="alerts-button"]', ...aria('alerts')] },
   { id: 'trading_button', feature: '交易面板', selectors: ['[data-name="trading"]', '[data-name="trading-button"]', ...aria('tradingPanel')],
     textSelectors: 'button, [role="button"]', pattern: exactSource('tradingText') },
-  { id: 'fullscreen_button', feature: '全螢幕', selectors: ['[data-name="header-toolbar-fullscreen"]'] },
+  { id: 'fullscreen_button', feature: '全螢幕', optional: '找不到全螢幕按鈕；桌面版的上方工具列可能本來就沒有', selectors: ['[data-name="header-toolbar-fullscreen"]'] },
 ];
 
 // Only visible after a click, which this command never does.
@@ -49,10 +49,11 @@ const NEEDS_CLICK = [
 export const pageProbe = (checks) => `
   (function() {
     var visible = function(e) { return !!e && e.getClientRects().length > 0; };
+    var onScreen = ${ON_SCREEN_JS};
     var all = function(sel) { return Array.prototype.slice.call(document.querySelectorAll(sel)); };
     var run = {
       ${checks.map(c => `${JSON.stringify(c.id)}: function() {
-        ${c.container ? `if (!all(${JSON.stringify(c.container)}).some(visible)) return 'closed';` : ''}
+        ${c.container ? `if (!all(${JSON.stringify(c.container)}).some(onScreen)) return 'closed';` : ''}
         ${c.find ? `var hit = ${c.find}; return visible(hit && (hit.el || hit)) ? 'found' : 'missing';`
           : `var els = all(${JSON.stringify((c.selectors || []).join(', '))}).filter(visible);
         ${c.attr ? `var re = new RegExp(${JSON.stringify(c.pattern)}, 'i');
@@ -105,8 +106,6 @@ export async function selfcheck({ _deps } = {}) {
   try { shell = await shellProbe(); } catch { /* reported below */ }
   add('tab_bar', '分頁列', shell?.tabs > 0 ? FOUND : MISSING);
   add('new_tab_button', '開新分頁', shell?.new_tab_button ? FOUND : MISSING);
-  if (shell?.chart_tabs > 0) add('tab_layout_ids', '分頁的版面 ID', shell.chart_ids > 0 ? FOUND : MISSING);
-  else add('tab_layout_ids', '分頁的版面 ID', UNKNOWN, '分頁列沒有圖表分頁可讀');
 
   let landing;
   try { landing = await landingProbe(); } catch { landing = undefined; }

@@ -15,7 +15,7 @@ import { registerUiTools } from './tools/ui.js';
 import { registerPaneTools } from './tools/pane.js';
 import { registerTabTools } from './tools/tab.js';
 import { registerMorningTools } from './tools/morning.js';
-import { followActiveTab, withTimeout, CDP_HOST, CDP_PORT, evaluate, evaluateAsync, getTargetInfo, pinTarget, unpinTarget } from './connection.js';
+import { followActiveTab, assertActiveTabIdentified, withTimeout, CDP_HOST, CDP_PORT, evaluate, evaluateAsync, getTargetInfo, pinTarget, unpinTarget } from './connection.js';
 import CDP from 'chrome-remote-interface';
 import { z } from 'zod';
 import { booleanParam } from './tools/_schema.js';
@@ -101,6 +101,7 @@ registerPineDevelopment(server, { z, connect, listTargets, bool: booleanParam })
 // then read the layout loaded in that tab over the same connection before they run.
 const active = {
   follow: () => followActiveTab(),
+  confirm: () => assertActiveTabIdentified(),
   evaluate: (expression) => evaluate(expression),
   evaluateAsync: (expression) => evaluateAsync(expression),
   targetId: async () => (await getTargetInfo())?.id ?? null,

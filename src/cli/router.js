@@ -106,7 +106,7 @@ export async function run(argv) {
         }
         process.exit(0);
       }
-      await execute(handler, values, positionals);
+      await execute(handler, values, positionals, sub.changesChart);
     } catch (err) {
       handleError(err);
     }
@@ -124,15 +124,21 @@ export async function run(argv) {
         printCommandHelp(cmdName, cmd);
         process.exit(0);
       }
-      await execute(handler, values, positionals);
+      await execute(handler, values, positionals, cmd.changesChart);
     } catch (err) {
       handleError(err);
     }
   }
 }
 
-async function execute(handler, values, positionals) {
+// changesChart: true, or (options, positionals) => boolean for commands that can also just read.
+// Such a command only runs on a tab that is provably the active one.
+async function execute(handler, values, positionals, changesChart) {
   try {
+    if (typeof changesChart === 'function' ? changesChart(values, positionals) : changesChart) {
+      const { requireIdentifiedTab } = await import('../connection.js');
+      requireIdentifiedTab();
+    }
     const result = await handler(values, positionals);
     console.log(JSON.stringify(result, null, 2));
     await finish(result?.[EXIT_CODE] ?? 0);

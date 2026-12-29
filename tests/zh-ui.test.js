@@ -11,10 +11,10 @@ import { fileURLToPath } from 'node:url';
 import { startFakeCdp } from './helpers/fake-cdp.js';
 import { exactSource, containsSource, menuSource, isUntitledTitle, sectionAliases, words } from '../src/core/labels.js';
 import {
-  CLICK_PINE_BUTTON, EDITOR_STATE_JS, FIND_RUN_BUTTON, menuItemJS, flyoutItemRectJS, assertBufferReplaceable,
+  CLICK_PINE_BUTTON, EDITOR_STATE_JS, FIND_MONACO, ON_SCREEN_JS, FIND_RUN_BUTTON, menuItemJS, flyoutItemRectJS, assertBufferReplaceable,
 } from '../src/core/pine.js';
 import { isNewTabTitle, matchTabs } from '../src/core/tab.js';
-import { tabMatch, SHELL_TAB_CHART_IDS_JS, PAGE_TAB_JS } from '../src/connection.js';
+import { tabMatch, identifyActivePage, TAB_LAYOUT_NAME_JS } from '../src/connection.js';
 import { EDITOR_SCRIPT_IDS } from '../src/layout-safety.js';
 import { KEY_BUTTON_PATTERNS } from '../src/core/health.js';
 import { pageProbe, PAGE_CHECKS, selfcheck, languageOf } from '../src/core/selfcheck.js';
@@ -27,8 +27,9 @@ function el(text = '', { attrs = {}, visible = true, onClick, className = '' } =
   return {
     textContent: text, className, children: [], offsetParent: visible ? {} : null,
     getAttribute: n => attrs[n] ?? null,
-    getBoundingClientRect: () => ({ x: 0, y: 0, width: 10, height: 10 }),
+    getBoundingClientRect: () => ({ x: 0, y: 0, width: visible ? 10 : 0, height: visible ? 10 : 0 }),
     getClientRects: () => (visible ? [{}] : []),
+    closest: () => null,
     querySelector: () => null, querySelectorAll: () => [],
     click: () => onClick?.(),
   };
@@ -103,8 +104,8 @@ const template = (title, extra = '') => [
 ].join('\n');
 
 function editorState({ title, source, version, versionTip }) {
-  const editor = { getValue: () => source, getDomNode: () => ({ offsetParent: {} }) };
-  const monaco = { offsetParent: {}, __reactFiber$x: { memoizedProps: { value: { monacoEnv: { editor: { getEditors: () => [editor] } } } } } };
+  const editor = { getValue: () => source, getDomNode: () => el('') };
+  const monaco = { ...el(''), __reactFiber$x: { memoizedProps: { value: { monacoEnv: { editor: { getEditors: () => [editor] } } } } } };
   const document = {
     querySelector: sel => (sel.includes('pine-script-title-button') ? el(title) : null),
     querySelectorAll: sel => (sel.includes('monaco-editor') ? [monaco]
@@ -189,42 +190,124 @@ for (const [lang, c] of Object.entries({
   });
 }
 
+// ── A closed Pine editor's leftover copies ──
+
+// As seen on the desktop app with the editor closed: one copy without any box inside the dialog,
+// and Monaco's overlay container, zero-sized, under #overlap-manager-root.
+function ghostPage({ open = false, productsClicks = [] } = {}) {
+  const hidden = el('', { visible: false });
+  const overlay = { ...el(''), getBoundingClientRect: () => ({ width: 0, height: 0 }), getClientRects: () => [{}], closest: s => (s === '#overlap-manager-root' ? {} : null) };
+  const real = el('');
+  const editors = [hidden, overlay, ...(open ? [real] : [])];
+  const env = { editor: { getEditors: () => (open ? [{ getDomNode: () => real }] : [{ getDomNode: () => hidden }]) } };
+  for (const e of editors) e.__reactFiber$x = { memoizedProps: { value: { monacoEnv: env } } };
+  const button = el('', { onClick: () => productsClicks.push('pine') });
+  return { document: { querySelector: s => (s.includes('"Pine"') ? button : null), querySelectorAll: s => (s.includes('monaco-editor') ? editors : []) } };
+}
+
+test('a closed editor with leftover copies is not on screen, so it gets opened', () => {
+  const clicks = [];
+  const page_ = ghostPage({ productsClicks: clicks });
+  assert.equal(vm.runInNewContext(FIND_MONACO, page_).onScreen, false);
+  vm.runInNewContext(CLICK_PINE_BUTTON, page_);
+  assert.deepEqual(clicks, ['pine']);
+  assert.equal(page_.document.querySelectorAll('.monaco-editor').some(vm.runInNewContext(`(${ON_SCREEN_JS})`)), false);
+});
+
+test('an open editor beside the leftovers is found and not clicked closed', () => {
+  const clicks = [];
+  const page_ = ghostPage({ open: true, productsClicks: clicks });
+  assert.equal(vm.runInNewContext(FIND_MONACO, page_).onScreen, true);
+  vm.runInNewContext(CLICK_PINE_BUTTON, page_);
+  assert.deepEqual(clicks, []);
+});
+
+test('selfcheck reports the Pine checks as unknown with only leftover copies', () => {
+  const { document } = ghostPage();
+  const got = vm.runInNewContext(pageProbe(PAGE_CHECKS), { document: { ...document, documentElement: { lang: 'zh-TW' } }, window: {} });
+  for (const id of ['pine_title', 'pine_save_button', 'pine_run_button', 'pine_version']) assert.equal(got.checks[id], 'closed', id);
+});
+
+test('selfcheck: a missing fullscreen button is unknown, not missing', async () => {
+  const page_ = allFound();
+  page_.checks.fullscreen_button = 'missing';
+  const r = await selfcheck({ _deps: { evaluate: async () => page_, probeShell: shell, probeLanding: noLanding } });
+  assert.deepEqual([r.success, r.checks.find(c => c.id === 'fullscreen_button').status], [true, 'unknown']);
+});
+
 // ── Tabs ──
 
-const bar = (chartIds, layout = null, symbol = 'VRSN') => chartIds.map((id, i) => ({ key: `t${i}`, active: i === 0, layout, symbol, title: symbol, chart_id: id }));
-const page = (id, chartId, symbol = 'NASDAQ:VRSN', layout = 'Unnamed') => ({ id, is_chart: true, chart_id: chartId, symbol, layout });
+// As the desktop app shows them: the tab bar draws "/ name", the chart page reports "name".
+const tabBarName = text => vm.runInNewContext(`(${TAB_LAYOUT_NAME_JS})`)({ querySelector: () => (text === null ? null : { textContent: text }) });
+const entry = (name, symbol = 'VRSN', i = 0) => ({ key: `t${i}`, active: i === 0, layout: name && tabBarName(`/ ${name}`), symbol, title: symbol });
+const page = (id, layout, symbol = 'NASDAQ:VRSN') => ({ id, is_chart: true, chart_id: id, symbol, layout });
 
-for (const layout of ['Unnamed', '未命名']) {
-  test(`two tabs on one symbol are told apart by layout ID (${layout})`, () => {
-    const got = matchTabs(bar(['AAA', 'BBB']), [page('p2', 'BBB', 'NASDAQ:VRSN', layout), page('p1', 'AAA', 'NASDAQ:VRSN', layout)]);
-    assert.deepEqual(got.map(m => m.target.id), ['p1', 'p2']);
+test('only the leading separator is removed from the tab bar name', () => {
+  assert.equal(tabBarName('/ AI 回測'), 'AI 回測');
+  assert.equal(tabBarName('/ A / B'), 'A / B');
+  assert.equal(tabBarName('/abc'), '/abc');
+  assert.equal(tabBarName(null), null);
+});
+
+for (const [a, b] of [['IanHWorkspace', 'AI 回測'], ['Research', 'Backtest']]) {
+  test(`two tabs on one symbol are matched by name, for switching and following (${a})`, () => {
+    const pages = [page('p2', b), page('p1', a)];
+    const bar = [entry(a, 'VRSN', 0), entry(b, 'VRSN', 1)];
+    assert.deepEqual(matchTabs(bar, pages).map(m => m.target.id), ['p1', 'p2']);
+    for (const [i, id] of [[0, 'p1'], [1, 'p2']]) {
+      assert.equal(identifyActivePage(bar[i], pages).id, id);
+      assert.deepEqual(pages.map(p => tabMatch(bar[i], p)), pages.map(p => (p.id === id ? 2 : 0)));
+    }
   });
 }
 
-test('the same layout open twice with one symbol is loaded but ambiguous, never guessed', () => {
-  const got = matchTabs(bar(['AAA', 'AAA']), [page('p1', 'AAA'), page('p2', 'AAA')]);
-  assert.deepEqual(got.map(m => [m.target, m.ambiguous]), [[null, true], [null, true]]);
-  const notLoaded = matchTabs(bar(['AAA', 'AAA']), [page('p1', 'AAA')]);
-  assert.deepEqual(notLoaded.map(m => m.target), [null, null]);
+test('same name and symbol twice is ambiguous, never guessed', () => {
+  const pages = [page('p1', 'AAA'), page('p2', 'AAA')];
+  const bar = [entry('AAA'), entry('AAA', 'VRSN', 1)];
+  assert.deepEqual(matchTabs(bar, pages).map(m => [m.target, m.ambiguous]), [[null, true], [null, true]]);
+  assert.equal(identifyActivePage(bar[0], pages), null);
 });
 
-test('the active tab is chosen by layout ID before layout name', () => {
-  const active = { layout: 'Unnamed', symbol: 'VRSN', chart_id: 'BBB' };
-  assert.equal(tabMatch(active, page('p1', 'AAA')), 0);
-  assert.equal(tabMatch(active, page('p2', 'BBB')), 4);
-  assert.equal(tabMatch({ layout: 'Unnamed', symbol: 'VRSN' }, page('p1', 'AAA')), 2);
+test('a tab name that no page has does not fall back to the symbol', () => {
+  assert.deepEqual(matchTabs([entry('Gone')], [page('p1', 'AAA')]).map(m => m.target), [null]);
+  assert.equal(identifyActivePage(entry('Gone'), [page('p1', 'AAA')]), null);
 });
 
-test('a chart page reports its layout ID', () => {
-  const window = { TradingViewApi: { layoutName: () => 'x', _activeChartWidgetWV: { value: () => ({ symbol: () => 'VRSN' }) } } };
-  assert.equal(vm.runInNewContext(PAGE_TAB_JS, { window, location: { pathname: '/chart/AAA/' } }).chart_id, 'AAA');
+test('without a tab bar name only a unique symbol matches', () => {
+  assert.deepEqual(matchTabs([entry(null)], [page('p1', 'AAA')]).map(m => m.target.id), ['p1']);
+  assert.deepEqual(matchTabs([entry(null), entry(null, 'VRSN', 1)], [page('p1', 'AAA')]).map(m => m.target), [null, null]);
+  assert.equal(identifyActivePage(entry(null), [page('p1', 'AAA'), page('p2', 'BBB')]), null);
+  assert.equal(identifyActivePage(entry(null), [page('p1', 'AAA'), page('p2', 'BBB', 'NASDAQ:AAPL')]).id, 'p1');
 });
 
-test('layout IDs are read from the tab bar state', () => {
-  const state = { tabs: [{ id: 't0', url: 'https://www.tradingview.com/chart/AAA/?symbol=X' }, { id: 't1', url: 'file:///new-tab.html' }] };
-  const container = { __reactFiber$x: { return: { stateNode: { state } } } };
-  const ids = vm.runInNewContext(SHELL_TAB_CHART_IDS_JS, { document: { querySelector: () => container } });
-  assert.deepEqual(JSON.parse(JSON.stringify(ids)), { t0: 'AAA' });
+/** Fake desktop with a tab bar whose active entry is `active`, and two chart pages. */
+const desktop = (active, pages) => startFakeCdp({
+  targets: [...Object.keys(pages).map(id => ({ id, url: `https://www.tradingview.com/chart/${id}/` })), { id: 'shell', url: 'file:///window/index.html' }],
+  respond: (e, target) => (target === 'shell' ? (e.includes('.tab.active') ? { id: 't', ...active } : null)
+    : e.includes('api.layoutName') ? pages[target] : e.includes('setSymbol') ? {} : undefined),
+});
+const PAGES = { p1: { layout: 'IanHWorkspace', symbol: 'NASDAQ:VRSN' }, p2: { layout: 'AI 回測', symbol: 'NASDAQ:VRSN' } };
+
+test('the CLI follows the active tab when both show the same symbol', async () => {
+  const fake = await desktop({ layout: 'AI 回測', symbol: 'VRSN' }, PAGES);
+  try {
+    await runCli(['symbol', 'AAPL'], fake.port);
+    const wrote = fake.log.filter(l => l.kind === 'evaluate' && l.expression.includes('setSymbol'));
+    assert.ok(wrote.length);
+    assert.deepEqual([...new Set(wrote.map(l => l.target))], ['p2']);
+  } finally { await fake.close(); }
+});
+
+test('the CLI changes nothing when no page matches the active tab, but still reads', async () => {
+  const fake = await desktop({ layout: 'Not loaded', symbol: 'VRSN' }, PAGES);
+  try {
+    const r = await runCli(['symbol', 'AAPL'], fake.port);
+    assert.equal(r.code, 1, r.stderr);
+    assert.match(r.stderr, /ACTIVE_TAB_UNIDENTIFIED/);
+    assert.equal(fake.log.some(l => l.kind === 'evaluate' && l.expression.includes('setSymbol')), false);
+    const read = await runCli(['ui', 'eval', '--code', '1+1'], fake.port);
+    assert.doesNotMatch(read.stderr, /ACTIVE_TAB_UNIDENTIFIED/);
+  } finally { await fake.close(); }
 });
 
 /** Runs the CLI against a fake CDP endpoint; `until` may end it early. */
@@ -258,7 +341,7 @@ test('tv tab new passes --layout and --name through', async () => {
 // ── selfcheck ──
 
 const allFound = () => ({ lang: 'zh-TW', chart_api: true, checks: Object.fromEntries(PAGE_CHECKS.map(c => [c.id, 'found'])) });
-const shell = async () => ({ tabs: 1, chart_tabs: 1, chart_ids: 1, new_tab_button: true });
+const shell = async () => ({ tabs: 1, new_tab_button: true });
 const noLanding = async () => null;
 
 test('selfcheck: unknown is never counted as found', async () => {
@@ -297,7 +380,7 @@ for (const [name, status, code] of [['all found', 'found', 0], ['one missing', '
     const fake = await startFakeCdp({
       targets: [{ id: 'page1', url: 'https://www.tradingview.com/chart/fake1234/' }, { id: 'shell', url: 'file:///window/index.html' }],
       respond: (e, target) => (target === 'shell'
-        ? (e.startsWith('!!') ? true : { tabs: 1, chart_tabs: 1, chart_ids: 1, new_tab_button: true })
+        ? (e.startsWith('!!') ? true : { tabs: 1, new_tab_button: true })
         : e.includes('chart_api') ? answer : undefined),
     });
     try {

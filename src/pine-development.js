@@ -3,7 +3,7 @@ import { SNAPSHOT, validate, backup, withLock, hash, ROOT, guardedExpression, ve
 // second layout's instance moved to the new version right after a save); see
 // protectedChartsUsingScript.
 export { usesScript, protectedChartsUsingScript } from './layout-safety.js';
-import { FIND_MONACO, OPEN_EDITOR, CLICK_PINE_BUTTON } from './core/pine.js';
+import { FIND_MONACO, ON_SCREEN_JS, OPEN_EDITOR, CLICK_PINE_BUTTON } from './core/pine.js';
 import { words } from './core/labels.js';
 // Pine edits compile by adding the script to the chart: on a protected chart that needs the
 // user's yes (user_approved), checked by validate().
@@ -14,7 +14,7 @@ import { words } from './core/labels.js';
 // editor when none is on screen; these tools refuse that case (null) instead of acting on it.
 export const EDITOR = `(()=>{const m=${FIND_MONACO.trim()};
  const d=m&&m.editor.getDomNode&&m.editor.getDomNode();
- return d&&d.offsetParent!==null?m:null;
+ return (${ON_SCREEN_JS})(d)?m:null;
 })()`;
 export const EDITOR_STATE = `(()=>{const m=${EDITOR};if(!m)return null;
  const model=m.editor.getModel();return {source:m.editor.getValue(),

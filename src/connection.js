@@ -110,14 +110,21 @@ export async function getClient() {
         client.Runtime.evaluate({ expression: '1', returnByValue: true }),
         PROBE_TIMEOUT, 'Liveness check'
       );
-      return client;
-    } catch {
+      return await checked(client);
+    } catch (err) {
+      if (err.message.startsWith('ACTIVE_TAB_UNIDENTIFIED')) throw err;
       try { await client.close(); } catch {}
       client = null;
       targetInfo = null;
     }
   }
-  return connect(pinned);
+  await connect(pinned);
+  return checked(client);
+}
+
+async function checked(c) {
+  if (identifiedRequired && !pinned) await assertActiveTabIdentified();
+  return c;
 }
 
 // Which TradingView tab is the user looking at? TradingView Desktop draws its
@@ -125,37 +132,22 @@ export async function getClient() {
 // `.tabs-container .tab.active`, labelled with its layout name and symbol.
 // document.visibilityState can't be used: once a tab has been shown it keeps
 // reporting 'visible' after the user moves to another tab.
-// Layout ID of every tab, by tab element id. The shell's tab bar keeps each tab's URL in React
-// state; it is the only language-independent way to tell tabs with the same symbol apart.
-export const SHELL_TAB_CHART_IDS_JS = `(function() {
-  var ids = {};
-  try {
-    var el = document.querySelector('.tabs-container');
-    var key = el && Object.keys(el).find(function(k) { return k.indexOf('__reactFiber$') === 0; });
-    for (var f = key ? el[key] : null; f; f = f.return) {
-      var tabs = f.stateNode && f.stateNode.state && f.stateNode.state.tabs;
-      if (!Array.isArray(tabs)) continue;
-      tabs.forEach(function(t) {
-        var m = String(t.url || '').match(/\\/chart\\/([^/?#]+)/);
-        if (m) ids[t.id] = m[1];
-      });
-      break;
-    }
-  } catch (e) { /* unknown tab bar: match by layout name and symbol */ }
-  return ids;
-})()`;
+// Layout name of a tab-bar entry, or null. The tab bar draws it after a separator ("/ name");
+// the chart page reports the bare name. Every reader of .layout-name uses this.
+export const TAB_LAYOUT_NAME_JS = `function(el) {
+  var n = el.querySelector('.layout-name');
+  return (n && n.textContent.trim().replace(/^\\/ /, '')) || null;
+}`;
 const ACTIVE_TAB_JS = `(function() {
   var a = document.querySelector('.tabs-container .tab.active');
   if (!a) return null;
-  var n = a.querySelector('.layout-name'), s = a.querySelector('.symbol');
-  return { id: a.id, layout: n ? n.textContent.trim() : null, symbol: s ? s.textContent.trim() : null,
-    chart_id: ${SHELL_TAB_CHART_IDS_JS}[a.id] || null };
+  var s = a.querySelector('.symbol');
+  return { id: a.id, layout: (${TAB_LAYOUT_NAME_JS})(a), symbol: s ? s.textContent.trim() : null };
 })()`;
 export const PAGE_TAB_JS = `(function() {
   try {
     var api = window.TradingViewApi;
-    var m = location.pathname.match(/\\/chart\\/([^/]+)/);
-    return { layout: api.layoutName ? api.layoutName() : null, symbol: api._activeChartWidgetWV.value().symbol(), chart_id: m ? m[1] : null };
+    return { layout: api.layoutName ? api.layoutName() : null, symbol: api._activeChartWidgetWV.value().symbol() };
   } catch (e) { return null; }
 })()`;
 
@@ -188,14 +180,53 @@ export async function getActiveShellTab() {
 
 const bareSymbol = (s) => String(s || '').split(':').pop().toUpperCase();
 
-// 4/3 = same layout ID (with/without the same symbol), 2/1 = same layout name, 0 = different tab
+// 2 = same layout name and symbol, 1 = same layout name, 0 = different tab. While the tab bar
+// shows no layout name (right after start, unnamed layouts), the symbol alone scores 1.
 export function tabMatch(active, page) {
   if (!active || !page) return 0;
-  const sameSymbol = !active.symbol || bareSymbol(active.symbol) === bareSymbol(page.symbol);
-  if (active.chart_id && page.chart_id) return active.chart_id === page.chart_id ? (sameSymbol ? 4 : 3) : 0;
-  if (!active.layout || page.layout !== active.layout) return 0;
-  return sameSymbol ? 2 : 1;
+  const sameSymbol = !!active.symbol && bareSymbol(active.symbol) === bareSymbol(page.symbol);
+  if (!active.layout) return sameSymbol ? 1 : 0;
+  if (page.layout !== active.layout) return 0;
+  return sameSymbol || !active.symbol ? 2 : 1;
 }
+
+/** The one page that is the active tab, or null when none or more than one could be. */
+export function identifyActivePage(active, pages) {
+  const bare = bareSymbol(active.symbol);
+  const byName = active.layout ? pages.filter(p => p.layout === active.layout) : pages;
+  const bySymbol = active.symbol ? byName.filter(p => bareSymbol(p.symbol) === bare) : byName;
+  if (bySymbol.length === 1) return bySymbol[0];
+  return active.layout && bySymbol.length === 0 && byName.length === 1 ? byName[0] : null;
+}
+
+/**
+ * Refuses when TradingView shows a chart tab as active but the connection is not provably on that
+ * tab: connect() then only has a fallback page, which is fine for reading but not for changing.
+ * Nothing to check without a tab bar, or when the active tab is not a chart (no name, no symbol).
+ */
+export async function assertActiveTabIdentified() {
+  const active = await getActiveShellTab().catch(() => null);
+  if (!active || (!active.layout && !active.symbol)) return;
+  const pages = [];
+  for (const t of (await findChartTargets()).filter(t => /tradingview\.com\/chart/i.test(t.url))) {
+    let c = null;
+    try {
+      c = await withTimeout(CDP({ host: CDP_HOST, port: CDP_PORT, target: t.id }), CONNECT_TIMEOUT, 'CDP attach');
+      const page = await evalOn(c, PAGE_TAB_JS, 'Tab probe');
+      if (page) pages.push({ id: t.id, ...page });
+    } catch { /* an unreadable tab cannot be the identified one */ }
+    finally { try { await c?.close(); } catch { /* already gone */ } }
+  }
+  const hit = identifyActivePage(active, pages);
+  if (!hit || hit.id !== targetInfo?.id) {
+    throw new Error(`ACTIVE_TAB_UNIDENTIFIED: TradingView shows "${active.layout || active.symbol}"${active.layout && active.symbol ? ` (${active.symbol})` : ''} as the active tab, ` +
+      `but ${hit ? 'another tab is attached' : 'no single chart page matches it (not loaded yet, or two tabs share the name and symbol)'}. Nothing was changed.`);
+  }
+}
+
+// The CLI sets this before a command that changes a chart; the first connection is then checked.
+let identifiedRequired = false;
+export function requireIdentifiedTab() { identifiedRequired = true; }
 
 async function adopt(c, target) {
   await withTimeout(
@@ -217,9 +248,9 @@ export async function followActiveTab() {
   if (!client) return; // the first connect() already picks the active tab
   let active, page;
   try { active = await getActiveShellTab(); } catch { return; }
-  if (!active || (!active.layout && !active.chart_id)) return;
+  if (!active || (!active.layout && !active.symbol)) return;
   try { page = await evalOn(client, PAGE_TAB_JS, 'Tab probe'); } catch { return; } // getClient() handles dead clients
-  if (tabMatch(active, page) > 0) return;
+  if (tabMatch(active, page) >= (active.layout ? 2 : 1)) return;
   try { await client.close(); } catch {}
   client = null;
   targetInfo = null;
@@ -261,7 +292,7 @@ export async function connect(targetId = null) {
           );
           if (!active) return await adopt(c, target);
           const score = tabMatch(active, await evalOn(c, PAGE_TAB_JS, 'Tab probe'));
-          if (score === (active.chart_id ? 4 : 2)) {
+          if (score === 2) {
             if (best) { try { await best.c.close(); } catch {} }
             return await adopt(c, target);
           }

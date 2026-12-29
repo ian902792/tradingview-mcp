@@ -21,6 +21,7 @@ register('pine', {
       handler: () => core.getEditorState(),
     }],
     ['set', {
+      changesChart: true,
       description: 'Set Pine Script source (reads stdin or --file). Refuses to clobber unsaved work or a saved script unless --target/--force',
       options: {
         file: { type: 'string', short: 'f', description: 'Read source from file' },
@@ -39,10 +40,12 @@ register('pine', {
       },
     }],
     ['compile', {
+      changesChart: true,
       description: 'Smart compile: detect button, compile, check errors',
       handler: () => core.smartCompile(),
     }],
     ['raw-compile', {
+      changesChart: true,
       description: 'Click compile/add button without smart detection',
       handler: () => core.compile(),
     }],
@@ -79,6 +82,7 @@ register('pine', {
       },
     }],
     ['save', {
+      changesChart: true,
       description: 'Save the current Pine Script via the editor menu (handles the name dialog for untitled scripts)',
       options: {
         name: { type: 'string', short: 'n', description: 'Name for an untitled script when the Save dialog appears' },
@@ -86,6 +90,7 @@ register('pine', {
       handler: (opts) => core.save({ name: opts.name }),
     }],
     ['new', {
+      changesChart: true,
       description: 'Create a genuinely new Pine Script via the editor menu (indicator, strategy, library)',
       options: {
         force: { type: 'boolean', description: 'Proceed even if the current buffer has unsaved changes' },
@@ -96,6 +101,7 @@ register('pine', {
       },
     }],
     ['open', {
+      changesChart: true,
       description: 'Open a saved Pine Script by name via the editor Open dialog (rebinds the editor)',
       options: {
         force: { type: 'boolean', description: 'Proceed even if the current buffer has unsaved changes' },

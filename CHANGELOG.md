@@ -14,8 +14,11 @@ This fork tracks [tradesdontlie/tradingview-mcp](https://github.com/tradesdontli
   blank templates), layout safety's untitled-script check, dialogs, panels and `tv_ui_state`.
 - The untouched 14-line blank strategy template no longer counts as unsaved work.
 - `tv tab new` passes `--layout` and `--name` through.
-- `tab_list` / `tab_switch` identify tabs by layout ID, so two tabs showing the same symbol are
-  told apart. A tab whose page cannot be identified is reported `ambiguous`.
+- Tabs are matched by layout name (the tab bar's leading `/ ` is removed), so two tabs showing the
+  same symbol are told apart. Tabs sharing name and symbol are reported `ambiguous`.
+- A command that changes a chart refuses (`ACTIVE_TAB_UNIDENTIFIED`) when TradingView's active
+  chart tab cannot be matched to a page, instead of using the first chart tab. Reads still work.
+- A closed Pine editor's hidden copies no longer count as an open editor.
 - New `tv selfcheck` (read-only; exit 1 when an element is missing).
 - `npm audit fix`.
 

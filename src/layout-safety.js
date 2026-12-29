@@ -303,6 +303,8 @@ export async function chartGate(name, { layout_id, user_approved }, { active, co
   if (!target) throw new Error('ACTIVE_CONNECTION_UNAVAILABLE: the active tab could not be identified; nothing was changed.');
   if (layout_id !== undefined && layout_id !== null && layout_id !== s?.uid)
     throw new Error(`LAYOUT_ID_MISMATCH: the active tab has layout ${s?.uid ?? 'unknown'} loaded, not ${layout_id}; nothing was changed.`);
+  // Naming the loaded layout says which chart is meant; otherwise it must be the active tab.
+  if (layout_id === undefined || layout_id === null) await active.confirm?.();
   if (s && !approved && isProtected(s.uid, s.name, protection)) throw needsPermission(s);
   let pine = null;
   if (s && PINE_SAVE_TOOLS.has(name)) {

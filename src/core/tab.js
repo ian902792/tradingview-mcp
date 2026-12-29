@@ -10,15 +10,15 @@
  * (Approach from issue #155 and PR #163, verified on Desktop 3.1.0.)
  */
 import CDP from 'chrome-remote-interface';
-import { getClient, reconnectTo, PAGE_TAB_JS, SHELL_TAB_CHART_IDS_JS, CDP_HOST, CDP_PORT } from '../connection.js';
+import { getClient, reconnectTo, PAGE_TAB_JS, TAB_LAYOUT_NAME_JS, CDP_HOST, CDP_PORT } from '../connection.js';
 import { words, exactSource } from './labels.js';
 
 const TAB_BAR_JS = `(function() {
-  var chartIds = ${SHELL_TAB_CHART_IDS_JS};
+  var layoutName = ${TAB_LAYOUT_NAME_JS};
   return Array.prototype.map.call(document.querySelectorAll('.tabs-container .tab'), function(el) {
-    var n = el.querySelector('.layout-name'), s = el.querySelector('.symbol'), t = el.querySelector('.tab-title');
-    return { key: el.id, active: el.classList.contains('active'), layout: n ? n.textContent.trim() : null,
-             symbol: s ? s.textContent.trim() : null, title: (t || el).textContent.trim(), chart_id: chartIds[el.id] || null };
+    var s = el.querySelector('.symbol'), t = el.querySelector('.tab-title');
+    return { key: el.id, active: el.classList.contains('active'), layout: layoutName(el),
+             symbol: s ? s.textContent.trim() : null, title: (t || el).textContent.trim() };
   });
 })()`;
 
@@ -45,40 +45,33 @@ export function isNewTabTitle(title) {
 }
 
 /**
- * Match tab-bar entries to page targets. The layout ID in the tab's URL decides when the tab bar
- * has one (layout names can be hidden or repeated, and two tabs can show the same symbol);
- * entries without it are matched by layout name, then by a unique symbol.
+ * Match tab-bar entries to page targets by layout name and symbol; the symbol alone only when the
+ * tab bar shows no layout name. Entries that cannot be told apart are left unmatched.
  */
 export function matchTabs(bar, targets) {
   const used = new Set();
-  const isNewEntry = (b) => !b.layout && !b.chart_id && isNewTabTitle(b.title);
+  const isNewEntry = (b) => !b.layout && isNewTabTitle(b.title);
   const take = (t) => { if (t) used.add(t.id); return t || null; };
-  const free = (test) => targets.filter(t => !used.has(t.id) && test(t));
   const only = (list) => list.length === 1 ? list[0] : null;
-  const twins = (b) => bar.filter(x => x.chart_id === b.chart_id && bare(x.symbol) === bare(b.symbol)).length;
-
-  const matched = bar.map(() => null);
-  const ambiguous = bar.map(() => false);
-  bar.forEach((b, i) => {
-    if (!b.chart_id) return;
-    const sameId = targets.filter(t => t.is_chart && t.chart_id === b.chart_id);
-    const sameSymbol = sameId.filter(t => bare(t.symbol) === bare(b.symbol));
-    const sharedId = bar.filter(x => x.chart_id === b.chart_id).length > 1;
-    const hit = sharedId ? (twins(b) === 1 ? only(sameSymbol) : null) : (only(sameId) || only(sameSymbol));
-    if (hit && !used.has(hit.id)) matched[i] = take(hit);
-    else ambiguous[i] = sameId.length > 0; // loaded, but which page belongs to this tab is unknown
+  const charts = targets.filter(t => t.is_chart);
+  const same = (a, b) => bare(a.symbol) === bare(b.symbol);
+  return bar.map((b) => {
+    if (isNewEntry(b)) return { target: take(targets.find(t => !t.is_chart && !used.has(t.id))), ambiguous: false, is_new: true };
+    let pool, entries;
+    if (b.layout) {
+      pool = charts.filter(t => t.layout === b.layout);
+      entries = bar.filter(x => x.layout === b.layout);
+    } else {
+      pool = b.symbol ? charts.filter(t => same(t, b)) : [];
+      entries = bar.filter(x => !isNewEntry(x) && x.symbol && same(x, b));
+    }
+    const bySymbol = pool.filter(t => same(t, b));
+    const twins = entries.filter(x => same(x, b)).length;
+    const hit = twins === 1 ? (only(bySymbol) || (entries.length === 1 ? only(pool) : null)) : null;
+    const target = hit && !used.has(hit.id) ? take(hit) : null;
+    // Pages exist for it, but which one is this tab's is unknown.
+    return { target, ambiguous: !target && (twins > 1 ? bySymbol.length > 0 : bySymbol.length > 1), is_new: false };
   });
-  bar.forEach((b, i) => {
-    if (matched[i] || b.chart_id || (!isNewEntry(b) && !b.layout)) return;
-    const pool = free(t => isNewEntry(b) ? !t.is_chart : t.is_chart && t.layout === b.layout);
-    matched[i] = take(pool.find(x => bare(x.symbol) === bare(b.symbol)) || pool[0]);
-  });
-  // Right after TradingView starts, the tab bar can show an entry with only its symbol.
-  bar.forEach((b, i) => {
-    if (matched[i] || b.chart_id || isNewEntry(b) || !b.symbol) return;
-    matched[i] = take(only(free(t => t.is_chart && bare(t.symbol) === bare(b.symbol))));
-  });
-  return bar.map((b, i) => ({ target: matched[i], ambiguous: ambiguous[i], is_new: isNewEntry(b) }));
 }
 
 /**
@@ -104,10 +97,10 @@ export async function list() {
       index: i,
       active: b.active,
       title: b.layout || b.title,
-      layout: b.layout || t?.layout || null,
+      layout: b.layout,
       symbol: t?.symbol || b.symbol,
       id: t?.id || null,
-      chart_id: t?.chart_id || b.chart_id || null,
+      chart_id: t?.chart_id || null,
       is_chart: !isNew,
       // After a restart TradingView only loads a tab's page once it's opened.
       loaded: !!t || ambiguous,
@@ -155,10 +148,7 @@ async function withShell(fn) {
 /** Read-only view of the tab bar for selfcheck. */
 export async function probeShell() {
   return withShell((evalIn) => evalIn(`(function() {
-    var chartIds = ${SHELL_TAB_CHART_IDS_JS};
-    var tabs = document.querySelectorAll('.tabs-container .tab');
-    var chartTabs = Array.prototype.filter.call(tabs, function(t) { return t.querySelector('.symbol'); });
-    return { tabs: tabs.length, chart_tabs: chartTabs.length, chart_ids: Object.keys(chartIds).length,
+    return { tabs: document.querySelectorAll('.tabs-container .tab').length,
       new_tab_button: !!document.querySelector('button[class*="create-new-tab"], [class*="create-new-tab"] button') };
   })()`));
 }
@@ -408,15 +398,14 @@ export async function switchTab({ index }) {
 
   // A tab that hasn't been opened since TradingView started has no page yet;
   // clicking it starts loading one. Wait for it to appear before attaching.
-  if (tab.ambiguous) {
-    throw new Error(`Switched to "${tab.title}", but more than one open tab has layout ${tab.chart_id} with the same symbol, so its page cannot be identified. Close the duplicate tab and retry.`);
-  }
+  const unclear = () => new Error(`Switched to "${tab.title}", but more than one open tab has this layout name and symbol, so its page cannot be identified. Rename or close the duplicate and retry.`);
+  if (tab.ambiguous) throw unclear();
   if (!tab.id && tab.is_chart) {
     for (let i = 0; i < 40 && !tab.id; i++) {
       await new Promise(r => setTimeout(r, 500));
-      const match = (await describeTargets()).find(t => t.is_chart && (tab.chart_id ? t.chart_id === tab.chart_id
-        : tab.layout ? t.layout === tab.layout : bare(t.symbol) === bare(tab.symbol)));
-      if (match) { tab.id = match.id; tab.chart_id = match.chart_id; tab.symbol = match.symbol; }
+      const now = (await list()).tabs.find(t => tab.tab_key ? t.tab_key === tab.tab_key : t.index === tab.index);
+      if (now?.ambiguous) throw unclear();
+      if (now?.id) Object.assign(tab, { id: now.id, chart_id: now.chart_id, symbol: now.symbol });
     }
     if (!tab.id) throw new Error(`Switched to "${tab.title}" but its chart didn't finish loading within 20s. Retry tab_list in a moment.`);
   }
