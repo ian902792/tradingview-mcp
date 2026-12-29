@@ -27,6 +27,10 @@ A single question `{"symbol","date","pivot","stop","close"}` also works, with `f
 2. Ask for the user's decision and a one-sentence reason, then `replay_drill_next` with `decision` and `reason`.
 3. After `end`, or when the user wants the next question: `replay_drill_finish`. A new question cannot start until the record is written (default `~/.tradingview-mcp/replay-drill/log.jsonl`). A recorded question needs `rerun: true`.
 
+**Saving:** `replay_drill_finish` only reads the account of the replay the question was started in (same tab, not reloaded, same symbol, still open). Otherwise it fails and the question stays open. `incomplete: true` records just what the last stop saw, marked incomplete: use it only after the user agrees. A new question is refused while the open replay account holds unrecorded trades or orders.
+
+A fill is reported at the start of the next `replay_drill_next`, before anything moves; `bars_late` says how many 15m bars had gone by. Only one drill command runs at a time; a second one fails at once.
+
 **Keeping requests low:** quiet days are merged into one jump, actions that reach TradingView are at least 0.5 s apart (fixed), nothing runs unless the user asks, one question at a time, and a failure stops and is reported: do not loop or retry on your own, and do not batch questions.
 
 CLI: `tv replay drill-start --file questions.json --id Q01`, `drill-next --decision hold --reason "..."`, `drill-finish`.
@@ -46,7 +50,7 @@ CLI: `tv replay drill-start --file questions.json --id Q01`, `drill-next --decis
 
 Close events are judged after the day's last 15m bar. Only long trades are supported (`unsupported_short` otherwise). `ema50` needs 50 daily bars of history; the result warns when it is short.
 
-**Play button instead of typing:** call `replay_drill_next` with `wait_play: true`; the user presses TradingView's play button to continue. The tool waits inside the page (no polling, default 300 s), switches native play off at once, but a few 15m bars (about 2 to 3) still go by; they are checked like any others, and an event inside them is reported with `overshoot: true`. Never use native autoplay to fast-forward.
+**Play button instead of typing:** call `replay_drill_next` with `wait_play: true`; the user presses TradingView's play button to continue. For an exact stop use `replay_drill_next` without it (要準確停點請用 drill-next). The tool waits inside the page (no polling, default 300 s), switches native play off at once, but a few 15m bars (about 2 to 3) still go by; they are checked like any others, and an event inside them is reported with `overshoot: true`. Never use native autoplay to fast-forward.
 
 A warning with `missed_by_day_jump` (or `jump_overshot`) means an event was only found after a multi-day jump: tell the user plainly.
 

@@ -55,12 +55,13 @@ export function registerReplayTools(server) {
   server.tool('replay_drill_next', 'Replay drill: fast-forward to the next event and stop there. Returns events, date, bar and position.', {
     decision: z.string().optional().describe("User's decision at the previous stop"),
     reason: z.string().optional().describe('One sentence why'),
-    wait_play: booleanParam().optional().describe("First wait for the user to press TradingView's play button, which means continue"),
+    wait_play: booleanParam().optional().describe("First wait for the user to press TradingView's play button, which means continue. Native play overshoots by a few bars; for an exact stop use replay_drill_next without it (要準確停點請用 drill-next)."),
     wait_seconds: z.coerce.number().optional().describe('How long wait_play waits (default 300)'),
   }, run(drill.next));
 
   server.tool('replay_drill_finish', 'Replay drill: append this question\'s trades, stops and decisions to the record file. Required before the next question.', {
     decision: z.string().optional(), reason: z.string().optional(),
+    incomplete: booleanParam().optional().describe('Only after the user agrees: record what the last stop saw, marked incomplete, when this replay can no longer be read'),
     decisions: z.string().optional().describe('JSON array [{"stop":1,"decision":"...","reason":"..."}] for earlier stops'),
   }, run(drill.finish));
 

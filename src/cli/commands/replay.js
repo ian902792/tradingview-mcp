@@ -32,7 +32,7 @@ register('replay', {
       options: {
         decision: { type: 'string', description: 'Decision at the previous stop' },
         reason: { type: 'string', description: 'Why' },
-        'wait-play': { type: 'boolean', description: 'Wait for the play button first' },
+        'wait-play': { type: 'boolean', description: 'Wait for the play button first (overshoots a few bars; 要準確停點請用 drill-next)' },
         'wait-seconds': { type: 'string', description: 'Default 300' },
       },
       handler: (opts) => drill.next({ decision: opts.decision, reason: opts.reason, wait_play: opts['wait-play'], wait_seconds: opts['wait-seconds'] }),
@@ -41,6 +41,7 @@ register('replay', {
       description: 'Drill: save the record',
       options: {
         decision: { type: 'string' }, reason: { type: 'string' },
+        incomplete: { type: 'boolean', description: 'Save what the last stop saw, marked incomplete' },
         decisions: { type: 'string', description: 'JSON array [{stop,decision,reason}]' },
       },
       handler: (opts) => drill.finish(opts),

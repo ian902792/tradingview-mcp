@@ -7,6 +7,8 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { spawnSync } from 'node:child_process';
+import { createPacer } from '../src/core/pace.js';
 import { join } from 'node:path';
 import { start, next, finish, ema50, isHalfDay, DRILL_LAYOUT_ID } from '../src/core/replay-drill.js';
 
@@ -33,7 +35,7 @@ function makePage({ ranges = {}, broker = null, layout = DRILL_LAYOUT_ID } = {})
   const p = {
     cursor: -1, calls: [], sent: [], clock: () => 0, started: false, autoplay: false, subs: [], jumps: [], stuck: 0, onJump: null,
     report: { position: { qty: 0, price: null }, activeOrders: [], filledOrders: [], trades: [], performance: { all: {} } },
-    symbols: ['X:OLD', 'X:OLD'], resolutions: ['1D', '15'],
+    symbols: ['X:OLD', 'X:OLD'], resolutions: ['1D', '15'], layout, broker,
   };
   const shown = () => m15.slice(0, p.cursor + 1);
   const daily = () => {
@@ -75,8 +77,8 @@ function makePage({ ranges = {}, broker = null, layout = DRILL_LAYOUT_ID } = {})
   const window = {
     TradingViewApi: {
       _replayApi: replay, chart,
-      _chartWidgetCollection: { metaInfo: { uid: { value: () => layout }, name: { value: () => 'STL 重播練習' } } },
-      trading: () => ({ _activeBroker: { value: () => broker } }),
+      _chartWidgetCollection: { metaInfo: { uid: { value: () => p.layout }, name: { value: () => 'STL 重播練習' } } },
+      trading: () => ({ _activeBroker: { value: () => p.broker } }),
     },
   };
   const context = vm.createContext({ window, document: { querySelector: () => null, querySelectorAll: () => [] }, setTimeout, clearTimeout });
@@ -86,6 +88,7 @@ function makePage({ ranges = {}, broker = null, layout = DRILL_LAYOUT_ID } = {})
     return v === undefined ? undefined : JSON.parse(JSON.stringify(v));
   };
   p.bar = () => m15[p.cursor];
+  p.window = window;
   return p;
 }
 
@@ -116,13 +119,10 @@ describe('replay drill start', () => {
   });
 
   it('refuses a connected broker, an unknown broker state and another layout without touching the chart', async () => {
-    for (const options of [{ broker: { metainfo: () => ({ id: 'IBKR' }) } }, { broker: undefined }, { layout: 'other' }]) {
-      const t = await setup({ ...options });
-      if ('broker' in options && options.broker === undefined) t.page.evaluate = null;
-      const evaluate = options.broker === undefined && 'broker' in options
-        ? async expr => (expr.includes('_activeBroker') ? Promise.reject(new Error('boom')) : makePage().evaluate(expr)) : t._deps.evaluate;
-      await assert.rejects(() => t.begin({ _deps: { ...t._deps, evaluate } }), /Refused|Wrong layout/);
-      assert.equal(t.page.started, false);
+    for (const options of [{ broker: { metainfo: () => ({ id: 'IBKR' }) } }, { broker: { metainfo: () => { throw new Error('boom'); } } }, { layout: 'other' }]) {
+      const t = await setup(options);
+      await assert.rejects(() => t.begin(), /Refused|Wrong layout/);
+      assert.equal(t.page.sent.length, 0);
     }
     const ok = await setup({ broker: { metainfo: () => ({ id: 'REPLAYBROKER' }) } });
     assert.equal((await ok.begin()).success, true);
@@ -314,6 +314,170 @@ describe('replay drill finish', () => {
     writeFileSync(state, JSON.stringify({ ...JSON.parse(readFileSync(state, 'utf8')), log_path: join(dir, 'blocked') }));
     await assert.rejects(() => finish({ _deps: t._deps }), /Record not saved/);
     await assert.rejects(() => t.begin(), /not saved yet/);
+  });
+});
+
+// The counterexamples of the first review.
+const order = (id, extra = {}) => ({ id, b: true, p: 100, q: 1, c: 'Buy', utm: 0, ...extra });
+const logOf = () => join(dir, 'log.jsonl');
+const records = () => { try { return readFileSync(logOf(), 'utf8').trim().split('\n').map(JSON.parse); } catch { return []; } };
+
+describe('review: finish only saves this replay', () => {
+  async function started() {
+    const t = await setup();
+    await t.begin({ log_path: logOf() });
+    return t;
+  }
+  it('refuses another tab, a closed replay and a reset account, and writes nothing', async () => {
+    const t = await started();
+    const end = () => finish({ _deps: t._deps });
+    t.page.window.__drillAttempt = 'another';
+    await assert.rejects(end, /not showing the replay/);
+    t.page.window.__drillAttempt = JSON.parse(readFileSync(join(dir, 'drill', 'state.json'), 'utf8')).attempt_id;
+    t.page.symbols = ['X:ZZZ', 'X:ZZZ'];
+    await assert.rejects(end, /not showing the replay/);
+    t.page.symbols = ['X:ABC', 'X:ABC'];
+    t.page.started = false;
+    await assert.rejects(end, /Incomplete account data.*closed/);
+    assert.equal(records().length, 0);
+    await assert.rejects(() => t.begin(), /not saved yet/);
+    const done = await finish({ incomplete: true, _deps: t._deps });
+    assert.equal(done.account_complete, false);
+    assert.match(done.warning, /INCOMPLETE/);
+    assert.equal(records()[0].account_complete, false);
+  });
+
+  it('records unfilled orders, and blocks the next question while an unrecorded order is open', async () => {
+    const t = await started();
+    t.page.report.activeOrders = [order('s1', { b: false, st: 95 })];
+    assert.equal((await finish({ _deps: t._deps })).active_orders, 1);
+    assert.equal(records()[0].active_orders[0].id, 's1');
+    t.page.report.activeOrders.push(order('s2', { b: false, st: 94 }));
+    const sent = t.page.sent.length;
+    await assert.rejects(() => t.begin({ rerun: true }), /no drill recorded/);
+    assert.equal(t.page.sent.length, sent);
+  });
+
+  it('does not append the same attempt twice', async () => {
+    const t = await started();
+    const tmp = join(dir, 'drill', 'state.json.tmp');
+    let armed = false;
+    const run = t._deps.evaluate;
+    // The state can no longer be written once the record has been appended.
+    const evaluate = async expr => { if (expr.includes('activeReplayStrategyFacade')) armed = true; return run(expr); };
+    const now = () => { if (armed) { mkdirSync(tmp, { recursive: true }); armed = false; } return 1; };
+    await assert.rejects(() => finish({ _deps: { ...t._deps, evaluate, now } }), /EISDIR/);
+    rmSync(tmp, { recursive: true });
+    await finish({ _deps: t._deps });
+    assert.equal(records().length, 1);
+  });
+});
+
+describe('review: one command at a time', () => {
+  it('fails the second start at once, and takes over the lock of a dead process only', async () => {
+    const t = await setup();
+    const two = await Promise.allSettled([t.begin(), t.begin()]);
+    assert.deepEqual(two.map(r => r.status).sort(), ['fulfilled', 'rejected']);
+    assert.match(two.find(r => r.reason).reason.message, /Another replay drill command/);
+    const lock = join(dir, 'drill', 'lock.50');
+    writeFileSync(lock, JSON.stringify({ pid: process.ppid }));
+    await assert.rejects(() => t.next(), /Another replay drill command/);
+    writeFileSync(lock, JSON.stringify({ pid: spawnSync(process.execPath, ['-e', '']).pid }));
+    assert.equal((await t.next()).success, true);
+  });
+});
+
+describe('review: the guard runs with every action', () => {
+  it('does not jump after the layout was swapped while waiting', async () => {
+    const t = await setup();
+    await t.begin();
+    t.page.onJump = null;
+    const press = setInterval(() => {
+      if (!t.page.subs.length) return;
+      clearInterval(press);
+      t.page.layout = 'locked';
+      for (const f of [...t.page.subs]) f(true);
+    }, 5);
+    await assert.rejects(() => t.next({ wait_play: true }), /not showing the replay|Wrong layout/);
+    assert.deepEqual(t.page.jumps, []);
+  });
+
+  it('stops between two jumps when a broker or a protected name appears', async () => {
+    const t = await setup({ ranges: { 1: { high: 111 } } });
+    await t.begin();
+    t.page.onJump = p => { p.broker = { metainfo: () => ({ id: 'IBKR' }) }; };
+    await assert.rejects(() => t.next(), /broker/);
+    assert.equal(t.page.jumps.length, 1);
+  });
+
+  it('does not open replay when a broker connects after the symbol change', async () => {
+    const t = await setup();
+    const run = t._deps.evaluate;
+    const evaluate = async expr => {
+      const out = await run(expr);
+      if (expr.includes('.setSymbol(')) t.page.broker = { metainfo: () => ({ id: 'IBKR' }) };
+      return out;
+    };
+    await assert.rejects(() => t.begin({ _deps: { ...t._deps, evaluate } }), /broker/);
+    assert.equal(t.page.started, false);
+  });
+});
+
+describe('review: a closed replay', () => {
+  it('uses no bar read after it closed', async () => {
+    const t = await setup({ ranges: { 1: { high: 111 } } });
+    await t.begin();
+    t.page.onJump = p => { p.started = false; p.cursor += 60 * PER_DAY; };
+    const r = await t.next();
+    assert.deepEqual(types(r), ['replay_closed']);
+    assert.equal(r.day_number, 0);
+  });
+});
+
+describe('review: fills are never swallowed', () => {
+  it('reports a fill made while stopped before anything moves', async () => {
+    const t = await setup();
+    await t.begin();
+    t.page.report.filledOrders = [order('m1', { utm: t.page.bar().v[0] * 1000 })];
+    const r = await t.next();
+    assert.deepEqual(types(r), ['fill']);
+    assert.equal(r.events[0].bars_late, 0);
+    assert.deepEqual(t.page.jumps, []);
+  });
+
+  it('says how late a fill showed up', async () => {
+    const t = await setup({ ranges: { 1: { low: 97 } } });
+    await t.begin();
+    t.page.report.activeOrders = [order('b', { b: false, st: 98 })];
+    let at = null;
+    t.page.onJump = p => {
+      if (at && !p.report.filledOrders.length) p.report = { ...p.report, activeOrders: [], filledOrders: [order('o1', { utm: at })] };
+      else if (!at && p.bar().v[3] <= 98) at = p.bar().v[0] * 1000;
+    };
+    const r = await t.next();
+    assert.deepEqual(types(r), ['fill']);
+    assert.equal(r.events[0].bars_late, 1);
+    assert.match(r.warnings.join(), /late_fill/);
+  });
+});
+
+describe('review: pacing', () => {
+  it('spaces parallel callers', async () => {
+    let clock = 0;
+    const paced = createPacer({ now: () => clock, sleep: async ms => { clock += ms; } });
+    const sent = [];
+    await Promise.all([1, 2, 3].map(() => paced(async () => sent.push(clock))));
+    assert.deepEqual(sent, [0, 500, 1000]);
+  });
+
+  it('counts a send that reported an error, also for the next command', async () => {
+    const t = await setup();
+    await t.begin();
+    t.page.onJump = () => { throw new Error('transport failed'); };
+    await assert.rejects(() => t.next(), /transport failed/);
+    t.page.onJump = null;
+    await t.next();
+    for (let i = 1; i < t.page.sent.length; i++) assert.ok(t.page.sent[i] - t.page.sent[i - 1] >= 500, `gap ${i}`);
   });
 });
 

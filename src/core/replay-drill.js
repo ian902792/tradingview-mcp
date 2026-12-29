@@ -3,11 +3,11 @@
  * Never places an order. future_daily.json only decides which days are walked bar by bar;
  * its values never leave this module.
  */
-import { readFile, writeFile, appendFile, mkdir, rename } from 'node:fs/promises';
+import { readFile, writeFile, appendFile, mkdir, rename, readdir, link, unlink } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { evaluate as _evaluate, getReplayApi as _getReplayApi } from '../connection.js';
-import { loadProtection, isProtected, ROOT } from '../layout-safety.js';
+import { loadProtection, ROOT } from '../layout-safety.js';
 import { exactSource, containsSource } from './labels.js';
 import { pace, createPacer } from './pace.js';
 
@@ -20,25 +20,43 @@ const NEXT_BUDGET_MS = 120000;
 const API = 'window.TradingViewApi';
 const UNWRAP = 'var f=function(v){return v&&typeof v.value===\'function\'?v.value():v;};';
 
-const BROKER_JS = `(function(){ ${UNWRAP}
-  var t = ${API}.trading && ${API}.trading();
-  if (!t || !t._activeBroker) return { ok: false, id: 'unreadable' };
-  var b = f(t._activeBroker);
-  if (b === null) return { ok: true };
-  var m = f(b.metainfo());
-  return { ok: !!m && m.id === 'REPLAYBROKER', id: (m && m.id) || 'unknown' };
+// Runs `js` only while the tab still shows the unprotected drill layout with no real broker. The
+// checks and the action share one evaluation, so nothing can change in between.
+const guardedJs = (protection, js) => `(function(){ ${UNWRAP}
+  var m = ${API}._chartWidgetCollection.metaInfo, uid = m.uid.value(), name = m.name.value();
+  if (uid !== ${JSON.stringify(DRILL_LAYOUT_ID)}) return { refused: 'layout', uid: uid };
+  if (${JSON.stringify([...protection.ids])}.indexOf(uid) >= 0 || ${JSON.stringify(protection.patterns.map(p => p.source))}
+    .some(function(src){ return new RegExp(src, 'i').test(name || ''); })) return { refused: 'protected', name: name };
+  var broker;
+  try {
+    var t = ${API}.trading && ${API}.trading();
+    if (!t || !t._activeBroker) broker = 'unreadable';
+    else { var b = f(t._activeBroker); if (b !== null) { var i = f(b.metainfo()); if (!i || i.id !== 'REPLAYBROKER') broker = (i && i.id) || 'unknown'; } }
+  } catch (e) { broker = 'unreadable: ' + e.message; }
+  if (broker) return { refused: 'broker', id: broker };
+  return Promise.resolve(${js}).then(function(v){ return { value: v }; });
 })()`;
 
-const LAYOUT_JS = `(function(){ var m = ${API}._chartWidgetCollection.metaInfo;
-  return { uid: m.uid.value(), name: m.name.value() }; })()`;
+const REFUSALS = {
+  layout: r => `Wrong layout: the drill only runs on "STL 重播練習" (${DRILL_LAYOUT_ID}); this tab has ${r.uid ?? 'an unknown layout'}. Open that layout first.`,
+  protected: r => `Refused: the layout "${r.name}" is on the protected list.`,
+  broker: r => `Refused: a broker may be connected in this tab (${r.id}). Replay would cut that connection; disconnect it in the Trading Panel first.`,
+};
 
-const REPORT_JS = `(function(){ ${UNWRAP}
+// Which replay is this tab showing right now?
+const SESSION_JS = `(function(){ ${UNWRAP} var r = ${API}._replayApi;
+  var symbol = function(i) { try { return ${API}.chart(i).symbol(); } catch (e) { return null; } };
+  return { attempt: window.__drillAttempt || null, uid: ${API}._chartWidgetCollection.metaInfo.uid.value(),
+    symbols: [symbol(0), symbol(1)], started: !!(r && f(r.isReplayStarted())) };
+})()`;
+
+// The replay account, read together with the session it belongs to.
+const ACCOUNT_JS = `(function(){ ${UNWRAP}
   var r = ${API}._replayApi;
   var facade = r && f(r.activeReplayStrategyFacade());
   var rep = facade && f(facade.reportData());
-  if (!rep) return null;
-  return { position: rep.position || null, activeOrders: rep.activeOrders || [], filledOrders: rep.filledOrders || [],
-    trades: rep.trades || [], performance: (rep.performance && rep.performance.all) || null };
+  return { replay: ${SESSION_JS}, report: !rep ? null : { position: rep.position || null, activeOrders: rep.activeOrders || [],
+    filledOrders: rep.filledOrders || [], trades: rep.trades || [], performance: (rep.performance && rep.performance.all) || null } };
 })()`;
 
 const chartJs = (i) => `${API}.chart(${i})`;
@@ -51,7 +69,7 @@ const snapshotJs = (since) => `(function(){
       out.push([v[0], v[1], v[2], v[3], v[4]]); }
     return out.reverse(); };
   var info = ${chartJs(1)}.symbolExt() || {};
-  return { daily: read(${BARS(0)}, 0, 400), m15: read(${BARS(1)}, ${Number(since)}, 2000),
+  return { replay: ${SESSION_JS}, daily: read(${BARS(0)}, 0, 400), m15: read(${BARS(1)}, ${Number(since)}, 2000),
     timezone: info.timezone || 'America/New_York', session: info.session || '0930-1600' };
 })()`;
 
@@ -64,7 +82,7 @@ const flag = (name) => `(function(){ ${UNWRAP} var r = ${API}._replayApi; return
 
 // Replay dialogs. "Continue last replay?" is closed, then the date picker it opens is cancelled;
 // its "continue" and "start new" buttons are never pressed. The reset warning after a symbol
-// change is confirmed: the previous question's record is already saved by then.
+// change is confirmed only after the open account was checked against the record file.
 const dialogJs = (confirmReset) => `(function(){
   var click = function(el) { el.click(); return true; };
   var re = function(src) { return new RegExp(src, 'i'); };
@@ -115,6 +133,48 @@ function resolveDeps(deps) {
   };
 }
 
+const bare = s => String(s).split(':').pop().toUpperCase();
+// null when the session is this attempt's replay; 'closed' or 'other' otherwise.
+function elsewhere(state, session) {
+  if (!session?.started) return 'closed';
+  const same = session.attempt === state.attempt_id && session.uid === DRILL_LAYOUT_ID
+    && session.symbols.every(x => x && bare(x) === bare(state.symbol));
+  return same ? null : 'other';
+}
+const OTHER = 'This tab is not showing the replay this question was started in (another tab, symbol or layout, or the page was reloaded).';
+// A reset account no longer holds fills that were seen earlier.
+const wasReset = (state, report) => state.seen.some(k => k.startsWith('o:') && !report.filledOrders.some(o => `o:${o.id}` === k));
+
+// One drill command at a time, across processes; a busy lock is an error, never a wait. Lock files
+// are numbered and created atomically, so taking over from a dead process cannot race: only one
+// caller can create the next number.
+const alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+async function locked(d, work) {
+  await mkdir(d.dir, { recursive: true });
+  const numbers = async () => (await readdir(d.dir)).map(n => Number(n.match(/^lock\.(\d+)$/)?.[1])).filter(Boolean);
+  const path = n => join(d.dir, `lock.${n}`);
+  const busy = () => new Error(`Another replay drill command is running (${d.dir}). Nothing was done; run this again when it has finished.`);
+  const top = Math.max(0, ...await numbers());
+  if (top) {
+    let owner;
+    try { owner = JSON.parse(await readFile(path(top), 'utf8')); } catch { throw busy(); }
+    if (!owner.released && alive(owner.pid)) throw busy();
+  }
+  const mine = path(top + 1), tmp = join(d.dir, `lock-tmp.${process.pid}.${Math.random().toString(36).slice(2)}`);
+  await writeFile(tmp, JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }));
+  try { await link(tmp, mine); }
+  catch (e) { if (e.code === 'EEXIST') throw busy(); throw e; }
+  finally { await unlink(tmp); }
+  const all = await numbers();
+  if (Math.max(...all) > top + 1) { await unlink(mine); throw busy(); }
+  await Promise.all(all.filter(n => n <= top).map(n => unlink(path(n)).catch(() => {})));
+  try { return await work(); }
+  finally {
+    await writeFile(tmp, JSON.stringify({ released: true }));
+    await rename(tmp, mine);
+  }
+}
+
 const statePath = d => join(d.dir, 'state.json');
 async function loadState(d) {
   try { return JSON.parse(await readFile(statePath(d), 'utf8')); }
@@ -131,16 +191,11 @@ async function activeState(d) {
   return state;
 }
 
-async function checkPage(d) {
-  const layout = await d.run(LAYOUT_JS);
-  if (layout?.uid !== DRILL_LAYOUT_ID)
-    throw new Error(`Wrong layout: the drill only runs on "STL 重播練習" (${DRILL_LAYOUT_ID}); this tab has ${layout?.uid ?? 'an unknown layout'}. Open that layout first.`);
-  if (isProtected(layout.uid, layout.name, await loadProtection(d.protectionRoot)))
-    throw new Error(`Refused: the layout "${layout.name}" is on the protected list.`);
-  let broker;
-  try { broker = await d.run(BROKER_JS); } catch (e) { broker = { ok: false, id: `unreadable: ${e.message}` }; }
-  if (!broker?.ok)
-    throw new Error(`Refused: a broker may be connected in this tab (${broker?.id ?? 'unreadable'}). Replay would cut that connection; disconnect it in the Trading Panel first.`);
+// Runs a page script behind the guard (see guardedJs).
+async function guarded(d, js) {
+  const out = await d.run(guardedJs(await loadProtection(d.protectionRoot), js));
+  if (out?.refused) throw new Error(REFUSALS[out.refused](out));
+  return out?.value;
 }
 
 // Future days, sorted. Parse errors are replaced: they could quote the file.
@@ -217,17 +272,23 @@ function phaseAt(report, time) {
   return { phase: started.length ? 'exited' : 'pre' };
 }
 
+// `bars_late`: 15m bars that had already gone by after the fill when it was noticed.
 function newFills(state, report) {
   const events = [];
+  const add = (event, time) => {
+    const late = state.bar_times.filter(t => t > time / 1000).length;
+    if (late) state.warnings.push(`late_fill: a fill from ${new Date(time).toISOString()} was noticed ${late} 15m bar(s) later.`);
+    events.push({ ...event, time, bars_late: late });
+  };
   for (const o of report?.filledOrders || []) {
     if (state.seen.includes(`o:${o.id}`)) continue;
     state.seen.push(`o:${o.id}`);
-    events.push({ type: 'fill', side: o.b ? 'buy' : 'sell', price: o.p, qty: o.q, comment: o.c, time: o.utm });
+    add({ type: 'fill', side: o.b ? 'buy' : 'sell', price: o.p, qty: o.q, comment: o.c }, o.utm);
   }
   for (const t of report?.trades || []) {
     if (!isClosed(t) || state.seen.includes(`t:${tradeKey(t)}`)) continue;
     state.seen.push(`t:${tradeKey(t)}`);
-    events.push({ type: 'trade_closed', entry: t.e.p, exit: t.x.p, qty: t.q, comment: t.x.c });
+    add({ type: 'trade_closed', entry: t.e.p, exit: t.x.p, qty: t.q, comment: t.x.c }, t.x.tm);
   }
   return events;
 }
@@ -269,6 +330,7 @@ function processBars(state, snap, report) {
       state.dates.push(date);
     }
     state.last_time = bar[0];
+    state.bar_times = [...state.bar_times, bar[0]].slice(-200);
     const here = [];
     const [, , high, low] = bar;
     const { phase, trade } = phaseAt(report, bar[0]);
@@ -335,12 +397,18 @@ function plan(state, future, report, snap) {
   return bars > 0 ? { arg: bars, until } : { arg: 1 };
 }
 
-// Every action that reaches TradingView goes through here (see pace.js).
-async function act(d, state, js, opts) {
-  d.pace.seed(state?.last_action_at);
-  const out = await d.pace(() => (opts ? d.evaluate(js, opts) : d.run(js)));
-  if (state) state.last_action_at = d.pace.last();
-  return out;
+// Every action that reaches TradingView goes through here: paced (see pace.js), its time written
+// down before it is sent, and guarded.
+async function act(d, js) {
+  const stamp = join(d.dir, 'last-action');
+  d.pace.seed(Number(await readFile(stamp, 'utf8').catch(() => NaN)));
+  const protection = await loadProtection(d.protectionRoot);
+  const out = await d.pace(async () => {
+    await writeFile(stamp, String(d.pace.last()));
+    return d.run(guardedJs(protection, js));
+  });
+  if (out?.refused) throw new Error(REFUSALS[out.refused](out));
+  return out?.value;
 }
 
 // One jump, then wait until the 15m chart really shows a new bar. A failure is never retried.
@@ -350,10 +418,11 @@ async function jump(d, state, arg) {
   const sends = arg === 1 && !state.stepped ? 2 : 1;
   if (arg === 1) state.stepped = true;
   for (let attempt = 0; attempt < sends; attempt++) {
-    const r = await act(d, state, jumpJs(arg));
+    const r = await act(d, jumpJs(arg));
     if (r?.status !== 'done') throw new Error(`Replay jump did not finish (status ${r?.status}${r?.reason ? `, ${r.reason}` : ''}). Stopped; check the chart.`);
     for (let i = 0; i < 40; i++) {
       const snap = await d.run(snapshotJs(state.last_time));
+      if (!snap.replay.started) return snap; // closed: the caller drops these bars
       if (snap.m15.length) {
         await d.sleep(50);
         const again = await d.run(snapshotJs(state.last_time));
@@ -376,6 +445,7 @@ async function settle(d, state) {
   let last = -1;
   for (let i = 0; i < 25; i++) {
     const snap = await d.run(snapshotJs(state.last_time));
+    if (!snap.replay.started) return snap;
     const newest = snap.m15.at(-1)?.[0] ?? state.last_time;
     if (newest === last) return snap;
     last = newest;
@@ -421,26 +491,35 @@ function note(state, number, decision, reason) {
   if (reason !== undefined) stop.reason = reason;
 }
 
-export async function next({ decision, reason, wait_play, wait_seconds, _deps } = {}) {
+export async function next({ _deps, ...options } = {}) {
   const d = resolveDeps(_deps);
+  return locked(d, () => runNext(d, options));
+}
+
+async function runNext(d, { decision, reason, wait_play, wait_seconds }) {
   const state = await activeState(d);
   if (state.ended) throw new Error('This question has ended (60 days). Use replay_drill_finish.');
   note(state, state.stops.length, decision, reason);
   await saveState(d, state);
   await d.getReplayApi();
-  await checkPage(d);
+  await guarded(d, 'true');
   const future = (await loadFuture(state.future, state)).rows.map(r => ({ date: r.date, high: r.high * state.scale, low: r.low * state.scale, close: r.close * state.scale }));
-  if (!(await d.run(flag('isReplayStarted')))) throw new Error('Replay is closed. Finish this question with replay_drill_finish.');
-
-  // Orders the user placed while stopped are already known to them, unless bars moved since.
-  let report = await d.run(REPORT_JS);
-  const idle = (await d.run(snapshotJs(state.last_time))).m15.length === 0;
-  if (idle) newFills(state, report);
+  const closed = () => stopAt(d, state, [{ type: 'replay_closed' }], null, state.report);
+  // The account of this question's replay, or null once replay is closed.
+  const account = async () => {
+    const { replay, report } = await d.run(ACCOUNT_JS);
+    const where = elsewhere(state, replay);
+    if (where === 'closed') return null;
+    if (where || (report && wasReset(state, report))) throw new Error(`${OTHER} Nothing was done.`);
+    if (report) state.report = report;
+    return { report };
+  };
+  if (!(await account())) return closed();
 
   if (wait_play) {
     const why = await waitForPlay(d, Number(wait_seconds) || 300);
     if (why) return { success: true, events: [{ type: why }], date: state.day };
-    if (!(await d.run(flag('isReplayStarted')))) return { success: true, events: [{ type: 'replay_closed' }], date: state.day };
+    if (!(await account())) return closed();
   }
 
   const started = d.now();
@@ -448,29 +527,29 @@ export async function next({ decision, reason, wait_play, wait_seconds, _deps } 
   let extra = snap.m15.length ? { overshoot: true } : {};
   let jumped = null;
   for (;;) {
-    if (snap.m15.length) {
-      report = await d.run(REPORT_JS);
-      if (report) state.report = report;
-      const events = processBars(state, snap, report);
-      state.last_bar = barObj(snap.m15.at(-1));
-      const fills = newFills(state, report).map(e => ({ ...e, date: state.day }));
-      events.push(...fills);
-      if (jumped?.until) {
-        if (events.some(e => ['pivot', 'stop', 'target_2r', 'fill'].includes(e.type)
-          || (['below_ema50', 'day5_below_cost'].includes(e.type) && e.date < state.day)))
-          state.warnings.push('missed_by_day_jump: an event was found only after jumping the whole day; the chart is already past its bar.');
-        if (state.day > jumped.until) {
-          state.warnings.push(`jump_overshot: the jump was meant to stop at ${jumped.until} but reached ${state.day} (missing 15m bars?).`);
-          events.push({ type: 'jump_overshot', date: state.day });
-        }
+    // Bars are only used while the same replay is still open.
+    const where = elsewhere(state, snap.replay);
+    if (where === 'closed') return closed();
+    if (where) throw new Error(`${OTHER} Nothing was done.`);
+    const now = await account();
+    if (!now) return closed();
+    const { report } = now;
+    const events = snap.m15.length ? processBars(state, snap, report) : [];
+    if (snap.m15.length) state.last_bar = barObj(snap.m15.at(-1));
+    events.push(...newFills(state, report).map(e => ({ ...e, date: state.day })));
+    if (jumped?.until && snap.m15.length) {
+      if (events.some(e => ['pivot', 'stop', 'target_2r', 'fill'].includes(e.type)
+        || (['below_ema50', 'day5_below_cost'].includes(e.type) && e.date < state.day)))
+        state.warnings.push('missed_by_day_jump: an event was found only after jumping the whole day; the chart is already past its bar.');
+      if (state.day > jumped.until) {
+        state.warnings.push(`jump_overshot: the jump was meant to stop at ${jumped.until} but reached ${state.day} (missing 15m bars?).`);
+        events.push({ type: 'jump_overshot', date: state.day });
       }
-      if (events.length) return stopAt(d, state, events, snap, report, jumped ? {} : extra);
-      await saveState(d, state);
-      extra = {};
     }
+    if (events.length) return stopAt(d, state, events, snap, report, jumped ? {} : extra);
+    await saveState(d, state);
+    extra = {};
     if (d.now() - started > NEXT_BUDGET_MS) return stopAt(d, state, [{ type: 'time_budget' }], snap, report);
-    if (!(await d.run(flag('isReplayStarted')))) return stopAt(d, state, [{ type: 'replay_closed' }], snap, report);
-    report = await d.run(REPORT_JS);
     jumped = plan(state, future, report, await d.run(snapshotJs(state.last_time)));
     try { snap = await jump(d, state, jumped.arg); }
     finally { await saveState(d, state); }
@@ -506,8 +585,12 @@ async function question({ file, id, symbol, date, pivot, stop, close, future }) 
   return { ...q, id: String(q.id || `${q.symbol}|${q.date}`), future: resolve(futurePath) };
 }
 
-export async function start({ log_path, rerun, _deps, ...input } = {}) {
+export async function start({ _deps, ...options } = {}) {
   const d = resolveDeps(_deps);
+  return locked(d, () => runStart(d, options));
+}
+
+async function runStart(d, { log_path, rerun, ...input }) {
   const previous = await loadState(d);
   if (previous?.status === 'active')
     throw new Error(`Question ${previous.id} is not saved yet. Run replay_drill_finish before starting another.`);
@@ -520,28 +603,31 @@ export async function start({ log_path, rerun, _deps, ...input } = {}) {
   if (basis) Object.assign(q, basis); // the chart's split-adjusted prices
 
   await d.getReplayApi();
-  await checkPage(d);
+  await guarded(d, 'true');
   if (!(await d.run(`(function(){ ${UNWRAP} return !!f(${API}._replayApi.isReplayAvailable()); })()`)))
     throw new Error('Replay is not available for the current symbol/timeframe.');
-  if (await d.run(flag('isReplayStarted'))) {
-    const open = await d.run(REPORT_JS);
-    const unsaved = (open?.trades || []).filter(t => !previous?.saved_trades?.includes(tradeKey(t)));
-    if (unsaved.length) throw new Error('The replay account has trades that no drill recorded; changing the symbol would erase them. Save or reset them in TradingView first.');
+  // Changing the symbol resets the replay account. The reset warning is only confirmed once the
+  // open account has been read and every trade and order in it is in the record file.
+  const open = await d.run(ACCOUNT_JS);
+  const verified = open.replay.started;
+  if (verified) {
+    if (!open.report) throw new Error('The open replay account cannot be read, so it may hold unsaved orders. Check it in TradingView first.');
+    const unsaved = open.report.trades.some(t => !previous?.saved_trades?.includes(tradeKey(t)))
+      || [...open.report.filledOrders, ...open.report.activeOrders].some(o => !previous?.saved_orders?.includes(o.id));
+    if (unsaved) throw new Error('The replay account has trades or orders that no drill recorded; changing the symbol would erase them. Save or reset them in TradingView first.');
     if (await d.run(flag('isAutoplayStarted'))) await d.run(`${API}._replayApi.toggleAutoplay(), true`);
   }
   await d.run(HIDE_SIDEBAR_JS);
-  d.pace.seed(previous?.last_action_at);
 
   // Both charts: daily on the left, 15m on the right.
-  const bare = s => String(s).split(':').pop().toUpperCase();
   for (const [i, resolution] of [[0, '1D'], [1, '15']]) {
     if ((await d.run(`${chartJs(i)}.resolution()`)).replace(/^D$/, '1D') !== resolution)
-      await act(d, null, `(${chartJs(i)}.setResolution(${JSON.stringify(resolution)}), true)`);
-    await act(d, null, `(${chartJs(i)}.setSymbol(${JSON.stringify(q.symbol)}), true)`);
+      await act(d, `(${chartJs(i)}.setResolution(${JSON.stringify(resolution)}), true)`);
+    await act(d, `(${chartJs(i)}.setSymbol(${JSON.stringify(q.symbol)}), true)`);
     let ok = false;
     for (let n = 0; n < 40 && !ok; n++) {
       await d.sleep(250);
-      await d.run(dialogJs(true));
+      await guarded(d, dialogJs(verified));
       const now = await d.run(`(function(){ var c = ${chartJs(i)}; return { s: c.symbol(), r: c.resolution() }; })()`);
       ok = bare(now.s) === bare(q.symbol) && String(now.r).replace(/^D$/, '1D') === resolution;
     }
@@ -550,13 +636,13 @@ export async function start({ log_path, rerun, _deps, ...input } = {}) {
 
   const at = Date.parse(`${q.date}T23:59:59Z`);
   // Not awaited in the page: a dialog may hold the promise until it is closed.
-  const select = () => act(d, null, `(${API}._replayApi.selectDate(${at}), true)`);
-  await d.run(`${API}._replayApi.showReplayToolbar(), true`);
+  const select = () => act(d, `(${API}._replayApi.selectDate(${at}), true)`);
+  await guarded(d, `(${API}._replayApi.showReplayToolbar(), true)`);
   await select();
   let ready = false, reselected = false;
   for (let i = 0; i < 60 && !ready; i++) {
     await d.sleep(250);
-    const dialog = await d.run(dialogJs(true));
+    const dialog = await guarded(d, dialogJs(verified));
     if (dialog === 'resume_closed') continue;
     // Cancelling the date picker drops the selection, so it is sent again, once.
     if (dialog === 'date_cancelled' && !reselected) { reselected = true; await select(); continue; }
@@ -567,7 +653,7 @@ export async function start({ log_path, rerun, _deps, ...input } = {}) {
   const state = {
     status: 'active', attempt_id: `${q.id}#${attempts + 1}@${new Date(d.now()).toISOString()}`, attempt: attempts + 1,
     id: q.id, symbol: q.symbol, date: q.date, pivot: q.pivot, stop: q.stop, close: q.close, price_factor: q.price_factor ?? 1, future: q.future, log_path: logPath,
-    last_action_at: d.pace.last(), day: q.date, day_complete: false, dates: [q.date], last_time: 0, fired: [], seen: [], stops: [], quiet: 0, warnings: [],
+    bar_times: [], day: q.date, day_complete: false, dates: [q.date], last_time: 0, fired: [], seen: [], stops: [], quiet: 0, warnings: [],
   };
 
   // Wait for both series, then finish the selection day if the 15m chart is not at its close.
@@ -592,19 +678,42 @@ export async function start({ log_path, rerun, _deps, ...input } = {}) {
   if (off > NEAR)
     throw new Error(`Price basis mismatch: the chart closed ${q.date} at ${last[4]}, the question says ${q.close} (${(off * 100).toFixed(2)}% apart). Check split/dividend adjustment; stopped here.`);
   state.day_complete = true;
+  state.bar_times = snap.m15.map(b => b[0]).slice(-200);
   state.scale = last[4] / q.close; // future_daily follows the question's price basis
   state.last_bar = barObj(snap.m15.at(-1));
   if (snap.daily.length < 50) state.warnings.push(`ema50_insufficient: only ${snap.daily.length} daily bars loaded.`);
   else if (snap.daily.length < 150) state.warnings.push(`ema50 is approximate: only ${snap.daily.length} daily bars loaded.`);
-  const report = await d.run(REPORT_JS);
+  await d.run(`(window.__drillAttempt = ${JSON.stringify(state.attempt_id)}, true)`);
+  const { report } = await d.run(ACCOUNT_JS);
+  state.report = report;
   newFills(state, report);
+  state.warnings = state.warnings.filter(w => !w.startsWith('late_fill'));
   await saveState(d, state);
   return result(state, [], snap, report, { question: { id: q.id, symbol: q.symbol, date: q.date, pivot: q.pivot, stop: q.stop }, attempt: state.attempt, log_path: logPath });
 }
 
-export async function finish({ decision, reason, decisions, _deps } = {}) {
+export async function finish({ _deps, ...options } = {}) {
   const d = resolveDeps(_deps);
+  return locked(d, () => runFinish(d, options));
+}
+
+async function markFinished(d, state, record) {
+  state.status = 'finished';
+  state.saved_trades = record.trades.map(tradeKey);
+  state.saved_orders = [...record.filled_orders, ...record.active_orders].map(o => o.id);
+  await saveState(d, state);
+  return { success: true, saved_to: state.log_path, attempt: state.attempt, stops: record.stops.length, trades: record.trades.length,
+    active_orders: record.active_orders.length, account_read: record.account_read, account_complete: record.account_complete,
+    ...(record.account_complete ? {} : { warning: `INCOMPLETE: ${record.incomplete_reason} Trades and orders after the last stop are missing from this record.` }),
+    without_decision: record.stops.filter(s => !s.decision).map(s => s.stop) };
+}
+
+async function runFinish(d, { decision, reason, decisions, incomplete }) {
   const state = await activeState(d);
+  // A retry after the record was written must not append it again.
+  const written = (await readRecords(state.log_path).catch(() => [])).find(r => r.attempt_id === state.attempt_id);
+  if (written) return markFinished(d, state, written);
+
   let list = decisions || [];
   if (typeof list === 'string') {
     try { list = JSON.parse(list); } catch { throw new Error('decisions must be a JSON array.'); }
@@ -613,18 +722,29 @@ export async function finish({ decision, reason, decisions, _deps } = {}) {
   note(state, state.stops.length, decision, reason);
   await saveState(d, state);
 
-  // Read the account once more; if replay is already closed, keep what the last stop saw.
-  let report = null;
-  try { await d.getReplayApi(); if (await d.run(flag('isReplayStarted'))) report = await d.run(REPORT_JS); }
-  catch { /* use the cached report */ }
-  const live = !!report;
+  // Only the account of this question's own replay counts as complete.
+  let report = null, problem;
+  try {
+    await d.getReplayApi();
+    const now = await d.run(ACCOUNT_JS);
+    const where = elsewhere(state, now.replay);
+    if (where === 'closed') problem = 'Replay is closed.';
+    else if (where) problem = OTHER;
+    else if (!now.report) problem = 'The replay account cannot be read.';
+    else if (wasReset(state, now.report)) problem = 'The replay account was reset.';
+    else report = now.report;
+  } catch (e) { problem = `TradingView cannot be read (${e.message}).`; }
+  if (problem && !incomplete)
+    throw new Error(`Incomplete account data, nothing was written and the question stays open. ${problem} Show this question's replay and finish again, or, only if the user agrees to lose what happened after the last stop, pass incomplete: true.`);
   report = report || state.report || null;
 
   const record = {
     attempt_id: state.attempt_id, attempt: state.attempt, finished_at: new Date(d.now()).toISOString(),
     question: { id: state.id, symbol: state.symbol, date: state.date, pivot: state.pivot, stop: state.stop, close: state.close, price_factor: state.price_factor },
-    days: state.dates.length - 1, stops: state.stops, account_read: live ? 'live' : 'last_stop',
-    position: report?.position ?? null, trades: report?.trades ?? [], filled_orders: report?.filledOrders ?? [], performance: report?.performance ?? null,
+    days: state.dates.length - 1, stops: state.stops,
+    account_read: problem ? 'last_stop' : 'live', account_complete: !problem, ...(problem && { incomplete_reason: problem }),
+    position: report?.position ?? null, trades: report?.trades ?? [], filled_orders: report?.filledOrders ?? [],
+    active_orders: report?.activeOrders ?? [], performance: report?.performance ?? null,
   };
   try {
     await mkdir(dirname(state.log_path), { recursive: true });
@@ -633,9 +753,5 @@ export async function finish({ decision, reason, decisions, _deps } = {}) {
   } catch (e) {
     throw new Error(`Record not saved to ${state.log_path}: ${e.message}. The question stays open; fix this and run replay_drill_finish again.`);
   }
-  state.status = 'finished';
-  state.saved_trades = record.trades.map(tradeKey);
-  await saveState(d, state);
-  return { success: true, saved_to: state.log_path, attempt: state.attempt, stops: state.stops.length, trades: record.trades.length,
-    account_read: record.account_read, without_decision: state.stops.filter(s => !s.decision).map(s => s.stop) };
+  return markFinished(d, state, record);
 }
