@@ -28,16 +28,23 @@ register('alert', {
     ['delete', {
       description: 'Delete alerts',
       options: {
-        all: { type: 'boolean', description: 'Not supported: refused, nothing is deleted' },
         id: { type: 'string', description: 'Alert id(s) to delete, comma-separated (from alert list)' },
       },
-      // Anything that is not a plain number is passed on as is, so core rejects the whole batch.
-      handler: (opts) => core.deleteAlerts({
-        delete_all: opts.all,
-        alert_ids: opts.id
-          ? String(opts.id).split(',').map((s) => (/^\s*\d+\s*$/.test(s) ? Number(s) : s))
-          : undefined,
-      }),
+      handler: (opts) => {
+        // The router's lenient parse lets a repeated or swallowed flag hide `--all` or a bad id, so
+        // check the raw arguments: nothing, `--id <value>` or `--id=<value>`, and nothing else.
+        const raw = process.argv.slice(4); // after: node tv alert delete
+        const ok = !raw.length || (raw.length === 1 && raw[0].startsWith('--id=')) || (raw.length === 2 && raw[0] === '--id');
+        if (!ok) {
+          return { success: false, source: 'internal_api', error: 'Use only --id <id>[,<id>...], once. There is no --all: list the alerts, then delete them by id. Nothing was deleted.' };
+        }
+        // Anything that is not a plain number is passed on as is, so core rejects the whole batch.
+        return core.deleteAlerts({
+          alert_ids: opts.id
+            ? String(opts.id).split(',').map((s) => (/^\s*\d+\s*$/.test(s) ? Number(s) : s))
+            : undefined,
+        });
+      },
     }],
   ]),
 });

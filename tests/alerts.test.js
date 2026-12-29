@@ -221,12 +221,15 @@ describe('alert delete', () => {
     };
     const posted = () => fake.log.filter((e) => e.kind === 'evaluate' && e.expression.includes('delete_alerts'));
     try {
-      for (const args of [['--all'], ['--all', '--id', '1'], ['--all=false', '--id', '1'], ['--id', '1,x'], ['--id', '1,,2'], ['--id']]) {
+      for (const args of [['--all'], ['--all', '--id', '1'], ['--all=false', '--id', '1'], ['--id', '1,x'], ['--id', '1,,2'], ['--id'],
+        ['--id', '--all', '--id', '2'], ['--id', '1,x', '--id', '2'], ['--id=1', '--id=2'], ['--id', '2', '--all'],
+        ['--id', '2', '--force'], ['--id', '2', '3']]) {
         assert.equal((await run(...args)).success, false, args.join(' '));
       }
       assert.equal(posted().length, 0);
       assert.deepEqual(await run('--id', '2'), { success: true, source: 'internal_api', deleted_count: 1, alert_ids: [2] });
       assert.deepEqual((await run('--id', '3,4,3')).alert_ids, [3, 4]);
+      assert.deepEqual((await run('--id=5')).alert_ids, [5]);
       assert.match(posted()[1].expression, /alert_ids: \[3,4\]/);
     } finally { await fake.close(); }
   });
