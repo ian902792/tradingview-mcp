@@ -203,6 +203,15 @@ tv pane symbol 1 ES1!              # set pane symbol
 tv stream quote | jq '.close'      # monitor price changes
 ```
 
+### Alerts
+
+```
+tv alert create --symbol NASDAQ:AAPL --price 190 --condition crossing   # chart untouched
+tv alert list
+tv alert delete --id <id>
+tv alert delete --all --expect <number of alerts now>                   # any other number deletes nothing
+```
+
 ### All Commands
 
 ```
@@ -348,7 +357,7 @@ Read `line.new()`, `label.new()`, `table.new()`, `box.new()` output from any vis
 |------|-------------|
 | `draw_shape` | Draw horizontal_line, trend_line, rectangle, text |
 | `draw_list` / `draw_remove_one` / `draw_clear` | Manage drawings |
-| `alert_create` / `alert_list` / `alert_delete` | Manage price alerts |
+| `alert_create` / `alert_list` / `alert_delete` | Manage price alerts. `alert_create` takes `symbol` without touching the chart; `alert_list` filters (`symbol`, `active_only`, `message_contains`, `summary`); deleting all needs `expected_count` |
 | `capture_screenshot` | Screenshot (regions: full, chart, strategy_tester) |
 | `batch_run` | Run action across multiple symbols/timeframes |
 | `watchlist_get` / `watchlist_add` | Read/modify watchlist |
@@ -393,6 +402,10 @@ npm run test:safety
 ```
 
 29 tests covering: Pine Script static analysis, server-side compilation, and CLI routing.
+
+Tests run under `node --test` cannot connect to TradingView: CDP connections are refused unless
+`TV_ALLOW_LIVE_TEST=1`, which only `npm run test:e2e` (and the other scripts that include the e2e
+file) set. Local fake servers on other ports than 9222/9223 are allowed.
 
 ## Architecture
 

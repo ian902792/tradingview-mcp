@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 // Pull current Pine Script source from TradingView editor → scripts/current.pine
 import CDP from 'chrome-remote-interface';
+import { assertCdpAllowed } from '../src/connection.js';
 import { writeFileSync } from 'fs';
 
 const CDP_PORT = Number(process.env.TV_CDP_PORT || process.env.CDP_PORT) || 9222;
+assertCdpAllowed(CDP_PORT, 'localhost');
 
 const targets = await (await fetch(`http://localhost:${CDP_PORT}/json/list`)).json();
 const t = targets.find(t => t.url?.includes('tradingview.com'));

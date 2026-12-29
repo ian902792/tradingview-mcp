@@ -10,7 +10,7 @@
  * (Approach from issue #155 and PR #163, verified on Desktop 3.1.0.)
  */
 import CDP from 'chrome-remote-interface';
-import { getClient, reconnectTo, PAGE_TAB_JS, CDP_HOST, CDP_PORT } from '../connection.js';
+import { getClient, reconnectTo, PAGE_TAB_JS, CDP_HOST, CDP_PORT, assertCdpAllowed } from '../connection.js';
 
 const TAB_BAR_JS = `Array.prototype.map.call(document.querySelectorAll('.tabs-container .tab'), function(el) {
   var n = el.querySelector('.layout-name'), s = el.querySelector('.symbol'), t = el.querySelector('.tab-title');
@@ -20,6 +20,7 @@ const TAB_BAR_JS = `Array.prototype.map.call(document.querySelectorAll('.tabs-co
 
 /** Chart and new-tab page targets, each chart labelled with its layout name and symbol. */
 async function describeTargets() {
+  assertCdpAllowed();
   const resp = await fetch(`http://${CDP_HOST}:${CDP_PORT}/json/list`, { signal: AbortSignal.timeout(3000) });
   const targets = (await resp.json())
     .filter(t => t.type === 'page' && (/tradingview\.com\/chart/i.test(t.url) || isNewTabTitle(t.title)));
@@ -101,6 +102,7 @@ export async function list() {
  * is the one whose DOM actually contains `.tabs-container .tab`.
  */
 async function withShell(fn) {
+  assertCdpAllowed();
   const resp = await fetch(`http://${CDP_HOST}:${CDP_PORT}/json/list`, { signal: AbortSignal.timeout(3000) });
   const targets = await resp.json();
   const candidates = targets.filter(t => t.type === 'page' && /\/window\/index\.html/i.test(t.url || ''));
@@ -131,6 +133,7 @@ async function withShell(fn) {
 
 /** Find an open new-tab landing page target (shows the layout picker). */
 async function findLandingTarget() {
+  assertCdpAllowed();
   const resp = await fetch(`http://${CDP_HOST}:${CDP_PORT}/json/list`, { signal: AbortSignal.timeout(3000) });
   const targets = await resp.json();
   return targets.find(t => t.type === 'page' && isNewTabTitle(t.title)) || null;
@@ -138,6 +141,7 @@ async function findLandingTarget() {
 
 /** Run fn with an eval helper attached to a specific target. */
 async function withTarget(targetId, fn) {
+  assertCdpAllowed();
   let c = null;
   try {
     c = await CDP({ host: CDP_HOST, port: CDP_PORT, target: targetId });

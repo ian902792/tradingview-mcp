@@ -1,7 +1,7 @@
 /**
  * Core health/discovery/launch logic.
  */
-import { getClient, getTargetInfo, evaluate, CDP_HOST, CDP_PORT } from '../connection.js';
+import { getClient, getTargetInfo, evaluate, CDP_HOST, CDP_PORT, assertCdpAllowed } from '../connection.js';
 import { existsSync, cpSync, rmSync, readdirSync } from 'fs';
 import { execSync, execFileSync, spawn, spawnSync } from 'child_process';
 import { dirname, basename, join } from 'path';
@@ -211,6 +211,7 @@ function _runStoreLauncher({ cdpPort, killFirst }) {
 }
 
 async function _probeCdp(cdpPort) {
+  assertCdpAllowed(cdpPort);
   const http = await import('http');
   return new Promise((resolve) => {
     const req = http.get(`http://${CDP_HOST}:${cdpPort}/json/version`, (res) => {
@@ -288,6 +289,7 @@ function _copyMsixPackageLocal(tvPath, { cpSync, rmSync, readdirSync, existsSync
 }
 
 export async function launch({ port, kill_existing, allow_local_copy, _deps } = {}) {
+  if (!_deps) assertCdpAllowed(port || CDP_PORT);
   const deps = _resolveLaunchDeps(_deps);
   const cdpPort = port || CDP_PORT;
   const killFirst = kill_existing !== false;

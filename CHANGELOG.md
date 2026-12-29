@@ -4,6 +4,22 @@ This fork tracks [tradesdontlie/tradingview-mcp](https://github.com/tradesdontli
 
 ## Unreleased
 
+### Safer alerts, without switching charts
+
+- `alert_create` takes an optional `symbol` (`EXCHANGE:SYMBOL`; CLI `--symbol`). The chart is
+  neither read nor changed, and TradingView's symbol search must return that exact symbol.
+- **Changed:** `alert_list` / `tv alert list` report a failed read as `success: false` with `error`
+  (it used to be `success: true` with an empty list). The CLI still exits 0.
+- **Changed:** deleting all alerts needs the current count (`delete_all` + `expected_count`,
+  CLI `--all --expect N`). Without it, with another number, or if the list cannot be read, nothing
+  is deleted. Deleting by id is unchanged.
+- **Changed:** an unknown condition or a price that is not above 0 is an error (it used to become
+  `crossing` / price 0).
+- `alert_list` takes optional `symbol`, `active_only`, `message_contains` and `summary`; without
+  them it returns every alert as before.
+- Under `node --test`, every CDP connection is refused unless `TV_ALLOW_LIVE_TEST=1` (set by the
+  e2e npm scripts), except to a local fake server on a port other than 9222/9223.
+
 ### Tool annotations
 
 - Every tool declares MCP annotations from its layout-guard class: read tools `readOnlyHint: true`,
