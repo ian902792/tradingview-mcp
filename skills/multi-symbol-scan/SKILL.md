@@ -7,6 +7,8 @@ description: Scan multiple symbols for setups, patterns, or strategy performance
 
 You are scanning multiple symbols for trading setups or comparing performance.
 
+Steps that change the chart are refused on a protected chart: ask the user before passing `user_approved: true` (see `docs/LAYOUT_SAFETY.md`).
+
 ## Step 1: Define the Scan
 
 Determine:
@@ -33,12 +35,13 @@ action: "screenshot"
 ```
 
 ### For Custom Analysis (per-symbol)
-Loop through symbols manually:
+Add the study once with `chart_manage_indicator` (it stays on the chart across symbol changes), then loop through symbols:
 1. `chart_set_symbol` + `chart_set_timeframe`
-2. `chart_manage_indicator` — add the study
-3. `data_get_ohlcv` — pull price data
-4. `data_get_indicator` — read indicator values
-5. Analyze and record findings
+2. `data_get_ohlcv` with `summary: true` — pull price data
+3. `data_get_study_values` — read indicator values
+4. Analyze and record findings
+
+Afterwards remove the study you added.
 
 ## Step 3: Compile Results
 

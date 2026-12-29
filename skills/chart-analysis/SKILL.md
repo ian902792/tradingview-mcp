@@ -7,6 +7,8 @@ description: Analyze a chart — set up symbol/timeframe, add indicators, scroll
 
 You are performing technical analysis on a TradingView chart.
 
+Steps that change the chart are refused on a protected chart: ask the user before passing `user_approved: true` (see `docs/LAYOUT_SAFETY.md`).
+
 ## Step 1: Set Up the Chart
 
 1. `chart_set_symbol` — switch to the requested symbol
@@ -59,4 +61,4 @@ Provide the analysis:
 
 If you added indicators the user didn't ask for, remove them:
 - `chart_manage_indicator` with action "remove" and the entity_id
-- `draw_clear` to remove all drawings if they were temporary
+- `draw_remove_one` for each temporary drawing you made (the `entity_id` returned by `draw_shape`). Do not use `draw_clear`: it also removes the user's own drawings

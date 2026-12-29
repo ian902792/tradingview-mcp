@@ -6,6 +6,28 @@
 
 Never change one of the user's protected charts without their yes. A chart is protected when the layout actually loaded in the tab is listed in `state/protected-layouts.json` (by ID or name pattern; format: `protected-layouts.example.json`). Tools that may change a chart check the tab they act on and refuse a protected chart with `PROTECTED_CHART_NEEDS_PERMISSION`; pass `user_approved: true` only after the user said yes for that chart. Every other chart is free; reads always are. Never work around a refusal through raw CDP, the CLI or another tool. Details: [docs/LAYOUT_SAFETY.md](docs/LAYOUT_SAFETY.md).
 
+## Maintenance notes (維護須知)
+
+This fork is maintained by us. Read before changing code.
+
+**Production** — `~/GitHub/tradingview-mcp` is the live copy; a merge takes effect only after `git pull` there. SwingTradeLab runs these CLI commands daily, so their arguments, JSON output and exit codes (`src/cli/router.js`) must not change: `status`, `info`, `search`, `quote`, `symbol`, `screener read`, `alert list` / `create` / `delete`, `ui eval --code`. (`--code` is not a declared option: lenient parsing leaves the expression as a positional, so `--code <js>` works and `--code=<js>` does not.)
+
+**PRs** — always `gh pr create -R ian902792/tradingview-mcp`; without `-R` the PR goes to upstream.
+
+**Alerts** — there is no delete-all; alerts are deleted by named id only. Do not add it back.
+
+**Tests** — never connect a test to the real TradingView. Run `npm run test:unit`. Under `node --test`, `assertCdpAllowed` (`src/connection.js`) refuses CDP unless `TV_ALLOW_LIVE_TEST=1` (local fake servers not on 9222/9223 are allowed: `tests/helpers/fake-cdp.js`). `test:e2e`, `test:all`, `test:verbose` and `test:count` include the e2e file, which sets that variable: do not run them.
+
+**UI changes** — fake-DOM tests do not catch real UI differences. Before merging, the coordinator must verify on a live test layout. Delete only what that run created (layout: `_saveLoad.backend.removeChart(<url id>)`; script: `pine-facade/delete/<id>`). A broker connection follows its tab: connecting the same broker in a second tab can cut off the first.
+
+**Traditional Chinese desktop** — already handled, keep it that way:
+- Tab-bar layout names start with `/ `, `layoutName()` does not: `TAB_LAYOUT_NAME_JS` in `src/connection.js`.
+- A closed Pine Editor leaves a zero-size `.pine-editor-monaco`; the real one is in `[data-name="pine-dialog"]`, opened from the Products menu when there is no Pine button (`bottomWidgetBar` only gives an empty shell): `src/core/pine.js`.
+- Save-name and unsaved-changes dialogs have no `role="dialog"`; matched by `data-name` / `data-qa-id`: `src/core/pine.js`.
+- Not verified on this build: the Strategy Tester is still opened through `bottomWidgetBar` (`src/core/ui.js`, `src/core/data.js`).
+
+**Adding interface text** — prefer `data-name` / `data-qa-id`. Otherwise add English and `zhHant` to `src/core/labels.js` (`tests/labels-guard.test.js` enforces it). Do not guess translations: the chart page's webpack modules (`webpackChunktradingview`) hold every `zh_TW` string under the same module id as the English one. Check with `tv selfcheck` (read-only, see README).
+
 ## Decision Tree — Which Tool When
 
 ### "What's on my chart right now?"
