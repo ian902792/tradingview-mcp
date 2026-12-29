@@ -83,7 +83,7 @@ See [RESEARCH.md](RESEARCH.md) for open questions, findings, and related work.
 
 Gives your AI assistant eyes and hands on your own chart:
 
-- **Pine Script development** — write, inject, compile, debug, and iterate on scripts with AI assistance
+- **Pine Script development** — write, inject, compile, debug, and iterate on scripts with AI assistance. An unsaved untitled draft may be overwritten again by source with the same non-default title, so a draft can be iterated on.
 - **Chart navigation** — change symbols, timeframes, zoom to dates, add/remove indicators
 - **Visual analysis** — read your chart's indicator values, price levels, and annotations
 - **Draw on charts** — trend lines, horizontal lines, rectangles, text annotations

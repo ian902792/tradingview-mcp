@@ -14,7 +14,7 @@ import { join } from 'node:path';
 import { startFakeCdp } from './helpers/fake-cdp.js';
 import { exactSource, containsSource, menuSource, sectionAliases, words, UNTITLED_SOURCE } from '../src/core/labels.js';
 import {
-  CLICK_PINE_BUTTON, EDITOR_STATE_JS, FIND_MONACO, ON_SCREEN_JS, FIND_RUN_BUTTON, FIND_RUN_BUTTON_PRESENT, menuItemJS, flyoutItemRectJS, assertBufferReplaceable,
+  CLICK_PINE_BUTTON, EDITOR_STATE_JS, EDITOR_READY_JS, FIND_MONACO, ON_SCREEN_JS, FIND_RUN_BUTTON, FIND_RUN_BUTTON_PRESENT, menuItemJS, flyoutItemRectJS, assertBufferReplaceable,
   SAVE_DIALOG_JS, CONFIRM_SAVE_JS, UNSAVED_PROMPT_JS,
 } from '../src/core/pine.js';
 import { isNewTabTitle, matchTabs } from '../src/core/tab.js';
@@ -509,7 +509,7 @@ for (const [name, status, code] of [['all found', 'found', 0], ['one missing', '
 for (const [name, active, pages] of [
   ['only one chart tab, even with a name no page has', { layout: 'Not loaded', symbol: 'VRSN', chart_tabs: 1 }, { p1: PAGES.p1 }],
   ['the tab bar cannot be read', null, PAGES],
-  ['the tab bar shows no layout name yet', { layout: null, symbol: 'VRSN' }, PAGES],
+  ['the tab bar shows no layout name yet and one page has the symbol', { layout: null, symbol: 'VRSN' }, { p1: PAGES.p1, p2: { layout: 'AI 回測', symbol: 'NASDAQ:AAPL' } }],
 ]) {
   test(`the CLI is not blocked when ${name}`, async () => {
     const fake = await desktop(active, pages);
@@ -533,14 +533,15 @@ test('alert create is never held up by the active-tab check', async () => {
 // ── Pine editor commands against a fake page ──
 
 /** `page` answers the expressions `pine compile` sends; `studies` is consumed one per read. */
-const pineFake = ({ button = 'Add to chart', studies = [[]], way = 'no-button', ready = true } = {}) => startFakeCdp({
+const pineFake = ({ button = 'Add to chart', studies = [[]], way = 'no-button', ready = true, markers = [] } = {}) => startFakeCdp({
   respond: (e) => {
+    if (e.includes("return 'no-button'")) return way;
+    if (e.includes('return m ? m.editor.getValue() : null')) return '//@version=6\nstrategy("Mine", shorttitle="M")';
     if (e.includes('found.el.click')) return button;
     if (e.includes('sig: JSON.stringify')) return studies.length > 1 ? studies.shift() : studies[0];
     if (e.includes('pristine_template')) return { script_title: 'Mine' };
-    if (e.includes('getModelMarkers')) return [];
+    if (e.includes('getModelMarkers')) return markers;
     if (e.includes('return !!(m && m.onScreen)')) return ready;
-    if (e.includes("return 'no-button'")) return way;
     if (e.includes('activateScriptEditorTab')) return false;
     return undefined;
   },
@@ -653,6 +654,80 @@ for (const [name, args] of [['new', ['pine', 'new', 'indicator']], ['open', ['pi
       const r = await runCli(args, fake.port);
       assert.match(r.stderr + r.stdout, /Cancelled; nothing was changed/);
       assert.deepEqual(page_.answers, ['cancel']);
+    } finally { await fake.close(); }
+  });
+}
+
+// ── Second review: the reported counter-examples ──
+
+for (const [name, active, pages] of [
+  ['two unnamed tabs show the same symbol', { layout: null, symbol: 'VRSN' }, PAGES],
+  ['the other chart page cannot be read', { layout: 'IanHWorkspace', symbol: 'VRSN' }, { p1: PAGES.p1, p2: null }],
+]) {
+  test(`the CLI changes nothing when ${name}`, async () => {
+    const fake = await desktop(active, pages);
+    try {
+      const r = await runCli(['symbol', 'AAPL'], fake.port);
+      assert.match(r.stderr, /ACTIVE_TAB_UNIDENTIFIED/);
+      assert.equal(fake.log.some(l => l.kind === 'evaluate' && l.expression.includes('setSymbol')), false);
+    } finally { await fake.close(); }
+  });
+}
+
+test('alert create --symbol is not held up by two indistinguishable tabs', async () => {
+  const fake = await desktop({ layout: null, symbol: 'VRSN' }, PAGES);
+  try {
+    const r = await runCli(['alert', 'create', '--price', '1', '--condition', 'crossing', '--symbol', 'NASDAQ:VRSN'], fake.port);
+    assert.doesNotMatch(r.stderr + r.stdout, /ACTIVE_TAB_UNIDENTIFIED/);
+  } finally { await fake.close(); }
+});
+
+for (const [kind, other] of [['indicator', '我的策略'], ['indicator', 'My strategy'], ['strategy', '我的腳本'], ['strategy', 'My script']]) {
+  test(`a ${kind} template titled ${other} is user work`, () => {
+    const s = editorState({ title: '未命名腳本', source: TEMPLATES[kind](other) });
+    assert.deepEqual([s.pristine_template, s.unsaved], [false, true]);
+  });
+}
+
+const study = (id, name, sig = '1') => ({ id, name, sig });
+for (const [name, opts, expected] of [
+  ['only an unrelated study appears', { studies: [[], [study('u', 'Unrelated')]] }, [false, false, false]],
+  ['the studies cannot be read', { studies: [null] }, [false, null, null]],
+  ['there is a compile error', { markers: [{ severity: 8, message: 'bad' }], studies: [[], [study('a', 'Mine')]] }, [false, true, false]],
+  ['the study appears under its short title', { studies: [[], [study('a', 'M')]] }, [true, true, false]],
+]) {
+  for (const command of ['compile', 'raw-compile']) {
+    test(`pine ${command} when ${name}`, async () => {
+      const fake = await pineFake({ ...opts, studies: [...opts.studies] });
+      try {
+        const out = JSON.parse((await runCli(['pine', command], fake.port)).stdout);
+        assert.deepEqual([out.success, out.study_added, out.study_updated], expected);
+        if (!out.success) assert.ok(out.has_errors ? out.errors.length : /無法確認/.test(out.error));
+      } finally { await fake.close(); }
+    });
+  }
+}
+
+// The old bottom bar's shell: a visible Monaco, no script title.
+const shellEval = expression => vm.runInNewContext(expression, ghostPage({ shellOnly: true }));
+
+test('the empty shell is not open for the panel tools', async () => {
+  assert.equal(shellEval(EDITOR_READY_JS), false);
+  const fake = await startFakeCdp({ respond: e => (e.includes("return 'no-button'") ? 'no-button' : e.includes('activateScriptEditorTab') ? false : e.trim() === EDITOR_READY_JS.trim() ? false : undefined) });
+  try {
+    const r = await runCli(['ui', 'panel', 'pine-editor', 'toggle'], fake.port);
+    assert.equal(fake.log.some(l => l.kind === 'evaluate' && l.expression.includes('hideWidget')), false, r.stdout);
+    assert.match(r.stderr + r.stdout, /Could not open Pine Editor/);
+  } finally { await fake.close(); }
+});
+
+for (const [name, opts, open] of [['the empty shell', { shellOnly: true }, false], ['a ready editor', { open: true }, true]]) {
+  test(`ui-state reports Pine ${open ? 'open' : 'closed'} for ${name}`, async () => {
+    const fake = await startFakeCdp();
+    try {
+      await runCli(['ui-state'], fake.port);
+      const { expression } = fake.log.find(l => l.kind === 'evaluate' && l.expression.includes('ui.pine_editor'));
+      assert.equal(vm.runInNewContext(expression, ghostPage(opts)).pine_editor.open, open);
     } finally { await fake.close(); }
   });
 }

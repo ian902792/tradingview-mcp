@@ -90,6 +90,13 @@ export const FIND_RUN_BUTTON = runButtonJS(true);
 export const FIND_RUN_BUTTON_PRESENT = runButtonJS(false);
 
 
+// Ready means a visible Monaco and a visible script title: the empty shell the old bottom bar
+// opens on current builds has Monaco but no title.
+export const EDITOR_READY_JS = `(function() {
+  var m = ${FIND_MONACO};
+  return !!(m && m.onScreen) && !!(${ON_SCREEN_QUERY_JS})('[data-qa-id="pine-script-title-button"]');
+})()`;
+
 // 'scripteditor' is the widget's registered name; activateScriptEditorTab()
 // silently no-ops while the widget is missing from the bar's enabled list
 // (the state after the user closes the panel), so enable + show come first.
@@ -113,7 +120,7 @@ export const CLICK_PINE_BUTTON = `
   (function() {
     var onScreen = ${ON_SCREEN_JS};
     var find = ${ON_SCREEN_QUERY_JS};
-    if (find('.monaco-editor.pine-editor-monaco') && find('[data-qa-id="pine-script-title-button"]')) return 'open';
+    if (${EDITOR_READY_JS}) return 'open';
     if (find('[data-name="pine-dialog"]')) return 'loading';
     var btn = find(${JSON.stringify(`[aria-label="${LABELS.pine.en[0]}"]`)}) || find('[data-name="pine-dialog-button"]');
     if (btn) { btn.click(); return 'clicked'; }
@@ -134,13 +141,6 @@ export const CLICK_PINE_BUTTON = `
     })();
   })()
 `;
-
-// Ready means a visible Monaco and a visible script title: the empty shell the old bottom bar
-// opens on current builds has Monaco but no title.
-const EDITOR_READY_JS = `(function() {
-  var m = ${FIND_MONACO};
-  return !!(m && m.onScreen) && !!(${ON_SCREEN_QUERY_JS})('[data-qa-id="pine-script-title-button"]');
-})()`;
 
 const NO_ENTRY = {
   'no-button': 'neither the Pine button nor the Products button was found in the side toolbar',
@@ -196,12 +196,12 @@ export function isBlankTemplate(source, templates, titles) {
     .filter(l => !/^\/\/ This Pine Script.* Mozilla Public License/.test(l) && !/^\/\/ © \S+\s*$/.test(l))
     .map(l => l.replace(/\s+$/, '')).join('\n')
     .replace(/[']/g, '"').replace(/^\n+|\n+$/g, '')
-    .replace(/^(indicator|strategy)\("([^"\n]*)"/m, (all, kind, title) => (titles.includes(title) ? kind + '("TITLE"' : all));
+    .replace(/^(indicator|strategy)\("([^"\n]*)"/m, (all, kind, title) => (titles[kind].includes(title) ? kind + '("TITLE"' : all));
   return templates.includes(tidy);
 }
 
 const IS_BLANK_JS = (sourceExpression) =>
-  `(${isBlankTemplate.toString()})(${sourceExpression}, ${JSON.stringify(BLANK_TEMPLATES)}, ${JSON.stringify(DEFAULT_SCRIPT_TITLES)})`;
+  `(${isBlankTemplate.toString()})(${sourceExpression}, ${JSON.stringify(BLANK_TEMPLATES)}, ${JSON.stringify({ indicator: words('myScript'), strategy: words('myStrategy') })})`;
 
 export const EDITOR_STATE_JS = `
   (function() {
@@ -688,6 +688,24 @@ const MARKERS_JS = `
   })()
 `;
 
+const SOURCE_JS = `
+  (function() {
+    var m = ${FIND_MONACO};
+    return m ? m.editor.getValue() : null;
+  })()
+`;
+
+const hasErrors = (markers) => markers.some(e => e.severity >= 8);
+
+/** The names a study of this source can have on the chart: its title and short title. */
+export function studyNamesOf(source) {
+  const args = String(source || '').match(/^[ \t]*(?:indicator|strategy)\s*\(([\s\S]{0,400})/m)?.[1];
+  if (!args) return [];
+  const first = args.match(/^\s*(?:title\s*=\s*)?(["'])(.*?)\1(?:\s*,\s*(["'])(.*?)\3)?/);
+  const short = args.split(')')[0].match(/shorttitle\s*=\s*(["'])(.*?)\1/)?.[2];
+  return [first?.[2], first?.[4], short].filter(Boolean);
+}
+
 const CLICK_RUN_BUTTON_JS = `
   (function() {
     var found = ${FIND_RUN_BUTTON};
@@ -702,10 +720,10 @@ const CLICK_RUN_BUTTON_JS = `
  * after the source changes), then waits up to 10 s for the study to be added or updated, or for a
  * compile error. No keyboard shortcut fallback: it could report success without doing anything.
  */
-async function runOnChart() {
+export async function compile() {
   await ensurePineEditorOpen();
   const before = await evaluate(STUDIES_JS);
-  const { script_title: scriptTitle } = (await evaluate(EDITOR_STATE_JS)) || {};
+  const names = studyNamesOf(await evaluate(SOURCE_JS));
 
   let clicked = null;
   for (let i = 0; i < 20 && !clicked; i++) {
@@ -713,7 +731,8 @@ async function runOnChart() {
     if (!clicked) await delay(250);
   }
   if (!clicked) {
-    return { success: false, button_clicked: null, errors: (await evaluate(MARKERS_JS)) || [], added: null, updated: null,
+    const errors = (await evaluate(MARKERS_JS)) || [];
+    return { success: false, button_clicked: null, has_errors: hasErrors(errors), errors, study_added: null, study_updated: null,
       error: 'The add-to-chart / update-on-chart button did not appear within 5 s. Nothing was clicked.' };
   }
 
@@ -723,29 +742,25 @@ async function runOnChart() {
     errors = (await evaluate(MARKERS_JS)) || [];
     after = await evaluate(STUDIES_JS);
     if (before && after) {
+      // Only a study named like this script counts; anything else on the chart may change on its own.
       const old = new Map(before.map(s => [s.id, s.sig]));
-      added = after.some(s => !old.has(s.id));
-      updated = after.some(s => old.has(s.id) && old.get(s.id) !== s.sig);
+      const mine = after.filter(s => names.includes(s.name));
+      added = mine.some(s => !old.has(s.id));
+      updated = mine.some(s => old.has(s.id) && old.get(s.id) !== s.sig);
     }
     // Markers can be stale right after the click, so give a compile error a second to settle.
-    if (added || updated || (i >= 3 && errors.some(e => e.severity >= 8))) break;
+    if (added || updated || (i >= 3 && hasErrors(errors))) break;
   }
 
   const known = !!(before && after);
-  const onChart = !!(known && scriptTitle && after.some(s => s.name === scriptTitle));
-  const success = !known || added || updated || onChart || errors.some(e => e.severity >= 8);
+  const failed = hasErrors(errors);
+  const success = !failed && (added || updated);
   return {
-    success, button_clicked: clicked, errors,
-    added: known ? added : null, updated: known ? updated : null,
-    ...(success ? {} : { error: 'The button was clicked but no study was added or updated within 10 s and there is no compile error. Check TradingView for an open dialog.' }),
-    ...(success && known && !added && !updated && onChart ? { note: 'The script is on the chart; no change to it could be observed.' } : {}),
+    success, button_clicked: clicked, has_errors: failed, errors,
+    study_added: known ? added : null, study_updated: known ? updated : null,
+    ...(success ? {} : { error: failed ? 'Compile errors; see errors.'
+      : '無法確認 (cannot confirm): the button was clicked, but no study named like this script was added or updated within 10 s. Check the chart.' }),
   };
-}
-
-export async function compile() {
-  const r = await runOnChart();
-  return { success: r.success, button_clicked: r.button_clicked, source: 'dom_fallback',
-    ...(r.error ? { error: r.error } : {}) };
 }
 
 export async function getErrors() {
@@ -882,20 +897,6 @@ export async function getConsole() {
   `);
 
   return { success: true, entries: entries || [], entry_count: entries?.length || 0 };
-}
-
-export async function smartCompile() {
-  const r = await runOnChart();
-  return {
-    success: r.success,
-    button_clicked: r.button_clicked,
-    has_errors: r.errors.length > 0,
-    errors: r.errors,
-    study_added: r.added,
-    study_updated: r.updated,
-    ...(r.note ? { note: r.note } : {}),
-    ...(r.error ? { error: r.error } : {}),
-  };
 }
 
 /**

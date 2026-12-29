@@ -3,7 +3,7 @@
  */
 import { evaluate, evaluateAsync, getClient } from '../connection.js';
 import { words, exactSource } from './labels.js';
-import { ON_SCREEN_JS, ensurePineEditorOpen } from './pine.js';
+import { EDITOR_READY_JS, ensurePineEditorOpen } from './pine.js';
 
 export async function click({ by, value }) {
   const escaped = JSON.stringify(value);
@@ -35,7 +35,7 @@ export async function openPanel({ panel, action }) {
   // The Pine editor opens as its pine tools open it: the bottom bar alone gives an empty shell on
   // current builds.
   if (panel === 'pine-editor' && action !== 'close') {
-    const wasOpen = await evaluate(`[...document.querySelectorAll('.monaco-editor.pine-editor-monaco')].some(${ON_SCREEN_JS})`);
+    const wasOpen = await evaluate(EDITOR_READY_JS);
     if (action === 'open' || !wasOpen) {
       await ensurePineEditorOpen();
       return { success: true, panel, action, was_open: !!wasOpen, performed: 'opened' };
@@ -56,7 +56,7 @@ export async function openPanel({ panel, action }) {
         var bottomArea = document.querySelector('[class*="layout__area--bottom"]');
         var isOpen = !!(bottomArea && bottomArea.offsetHeight > 50);
         // The Pine editor can be a floating dialog, so only what is on screen counts.
-        if (panel === 'pine-editor') isOpen = [...document.querySelectorAll('.monaco-editor.pine-editor-monaco')].some(${ON_SCREEN_JS});
+        if (panel === 'pine-editor') isOpen = ${EDITOR_READY_JS};
         if (panel === 'strategy-tester') { var stratPanel = document.querySelector('[data-name="backtesting"]') || document.querySelector('[class*="strategyReport"]'); isOpen = isOpen && !!(stratPanel && stratPanel.offsetParent); }
         var performed = 'none';
         if (panel !== 'pine-editor' && (action === 'open' || (action === 'toggle' && !isOpen))) {

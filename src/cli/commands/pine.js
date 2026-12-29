@@ -42,7 +42,7 @@ register('pine', {
     ['compile', {
       changesChart: true,
       description: 'Smart compile: detect button, compile, check errors',
-      handler: () => core.smartCompile(),
+      handler: () => core.compile(),
     }],
     ['raw-compile', {
       changesChart: true,

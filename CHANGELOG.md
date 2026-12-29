@@ -29,6 +29,13 @@ This fork tracks [tradesdontlie/tradingview-mcp](https://github.com/tradesdontli
   tab with no loaded layout ID is matched by its `/chart/<id>` URL.
 - A single chart tab, or an unreadable tab bar, is never refused as unidentified.
 - README states the real Node.js floor, 22.12.
+- The first save of an untitled script uses TradingView's name dialog and cancels it on failure;
+  `pine new` / `pine open` answer the "save before switching?" dialog (discard with `--force`,
+  otherwise cancel). A save in flight counts as unsaved.
+- **Changed:** `pine compile`, `pine raw-compile`, `pine_compile` and `pine_smart_compile` are one
+  function. Compile errors, or no confirmed add/update of a study named like the script, are
+  `success: false`.
+- With several chart tabs a change needs the active tab to be provably identified.
 - New `tv selfcheck` (read-only; exit 1 when an element is missing).
 - `npm audit fix`.
 

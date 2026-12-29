@@ -3,7 +3,7 @@ import { SNAPSHOT, validate, backup, withLock, hash, ROOT, guardedExpression, ve
 // second layout's instance moved to the new version right after a save); see
 // protectedChartsUsingScript.
 export { usesScript, protectedChartsUsingScript } from './layout-safety.js';
-import { FIND_MONACO, ON_SCREEN_JS, OPEN_EDITOR, CLICK_PINE_BUTTON } from './core/pine.js';
+import { FIND_MONACO, EDITOR_READY_JS, OPEN_EDITOR, CLICK_PINE_BUTTON } from './core/pine.js';
 import { words } from './core/labels.js';
 // Pine edits compile by adding the script to the chart: on a protected chart that needs the
 // user's yes (user_approved), checked by validate().
@@ -12,11 +12,7 @@ import { words } from './core/labels.js';
 // ones from earlier scripts, detached ones without a React fiber): FIND_MONACO from core/pine.js
 // searches all of them and prefers the on-screen editor (cab1f2e). It falls back to a hidden
 // editor when none is on screen; these tools refuse that case (null) instead of acting on it.
-export const EDITOR = `(()=>{const m=${FIND_MONACO.trim()};
- const d=m&&m.editor.getDomNode&&m.editor.getDomNode();
- const onScreen=${ON_SCREEN_JS};
- return onScreen(d)&&[...document.querySelectorAll('[data-qa-id="pine-script-title-button"]')].some(onScreen)?m:null;
-})()`;
+export const EDITOR = `(()=>(${EDITOR_READY_JS})?(${FIND_MONACO.trim()}):null)()`;
 export const EDITOR_STATE = `(()=>{const m=${EDITOR};if(!m)return null;
  const model=m.editor.getModel();return {source:m.editor.getValue(),
  title:document.querySelector('[data-qa-id="pine-script-title-button"]')?.innerText?.trim(),

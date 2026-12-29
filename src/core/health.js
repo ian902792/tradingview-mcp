@@ -2,7 +2,7 @@
  * Core health/discovery/launch logic.
  */
 import { getClient, getTargetInfo, evaluate, CDP_HOST, CDP_PORT, assertCdpAllowed } from '../connection.js';
-import { ON_SCREEN_JS } from './pine.js';
+import { ON_SCREEN_JS, EDITOR_READY_JS } from './pine.js';
 import { LABELS, escapeRe, containsSource, exactSource } from './labels.js';
 import { existsSync, cpSync, rmSync, readdirSync } from 'fs';
 import { execSync, execFileSync, spawn, spawnSync } from 'child_process';
@@ -115,7 +115,7 @@ export async function uiState() {
       ui.bottom_panel = { open: !!(bottom && bottom.offsetHeight > 50), height: bottom ? bottom.offsetHeight : 0 };
       var right = document.querySelector('[class*="layout__area--right"]');
       ui.right_panel = { open: !!(right && right.offsetWidth > 50), width: right ? right.offsetWidth : 0 };
-      var monacoEl = [...document.querySelectorAll('.monaco-editor.pine-editor-monaco')].find(${ON_SCREEN_JS});
+      var monacoEl = ${EDITOR_READY_JS} ? [...document.querySelectorAll('.monaco-editor.pine-editor-monaco')].find(${ON_SCREEN_JS}) : null;
       ui.pine_editor = { open: !!monacoEl, width: monacoEl ? monacoEl.offsetWidth : 0, height: monacoEl ? monacoEl.offsetHeight : 0 };
       var stratPanel = document.querySelector('[data-name="backtesting"]') || document.querySelector('[class*="strategyReport"]');
       ui.strategy_tester = { open: !!(stratPanel && stratPanel.offsetParent) };
