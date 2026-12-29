@@ -17,7 +17,8 @@ export const FAKE_CHART_URL = 'https://www.tradingview.com/chart/fake1234/';
 /**
  * Options:
  *   targets: [{ id, url }] page targets (default: one chart page "page1")
- *   respond(expression, targetId): what Runtime.evaluate returns (a value, or undefined)
+ *   respond(expression, targetId): what Runtime.evaluate returns (a value, or undefined;
+ *     { __throws: message } makes the evaluation fail)
  *   hang(expression, targetId): true to never answer that evaluate (a frozen renderer)
  * Returns { port, log, close }; log holds { kind: 'http'|'cdp'|'evaluate', target, ... } entries.
  */
@@ -49,6 +50,7 @@ export async function startFakeCdp({ respond = () => undefined, targets: pages =
         if (hang(expression, target)) return;
         const value = expression.trim() === '1' ? 1 : respond(expression, target);
         reply = { result: value === undefined ? { type: 'undefined' } : { type: typeof value, value } };
+        if (value?.__throws) reply = { result: { type: 'undefined' }, exceptionDetails: { text: value.__throws } };
       } else if (msg.method === 'Page.captureScreenshot') {
         socket.send(JSON.stringify({ id: msg.id, error: { code: -32000, message: 'fake: no screenshots' } }));
         return;

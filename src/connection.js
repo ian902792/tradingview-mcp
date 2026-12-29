@@ -153,7 +153,9 @@ const ACTIVE_TAB_JS = `(function() {
   if (!a) return null;
   var s = a.querySelector('.symbol');
   return { id: a.id, layout: (${TAB_LAYOUT_NAME_JS})(a), symbol: s ? s.textContent.trim() : null,
-    chart_tabs: document.querySelectorAll('.tabs-container .tab .symbol').length };
+    // A chart tab has a symbol or a layout name; one of the two may be missing.
+    chart_tabs: Array.prototype.filter.call(document.querySelectorAll('.tabs-container .tab'),
+      function(t) { return !!t.querySelector('.symbol, .layout-name'); }).length };
 })()`;
 export const PAGE_TAB_JS = `(function() {
   try {
@@ -214,8 +216,8 @@ export function identifyActivePage(active, pages) {
 /**
  * Refuses when TradingView shows a chart tab as active but the connection is not provably on that
  * tab: connect() then only has a fallback page, which is fine for reading but not for changing.
- * With more than one chart tab it takes positive evidence: every chart page readable, and exactly
- * one matching the tab's layout name (or, without a name, its symbol). Nothing to check when the
+ * With more than one chart tab it takes positive evidence: as many readable chart pages as the tab
+ * bar has chart tabs, and exactly one matching the tab's layout name (or, without a name, its symbol). Nothing to check when the
  * tab bar cannot be read, shows at most one chart tab, or the active tab is not a chart.
  */
 export async function assertActiveTabIdentified() {
@@ -233,10 +235,11 @@ export async function assertActiveTabIdentified() {
     if (page?.symbol) pages.push({ id: t.id, ...page });
     else unreadable = true;
   }
-  const hit = unreadable ? null : identifyActivePage(active, pages);
+  // A tab TradingView has not loaded yet has no page, and could be the active one.
+  const hit = unreadable || pages.length !== active.chart_tabs ? null : identifyActivePage(active, pages);
   if (!hit || hit.id !== targetInfo?.id) {
     throw new Error(`ACTIVE_TAB_UNIDENTIFIED: TradingView shows "${active.layout || '(unnamed)'}"${active.symbol ? ` (${active.symbol})` : ''} as the active tab, ` +
-      `but ${hit ? 'another tab is attached' : 'no single chart page provably matches it (a tab not readable yet, or two tabs share the name and symbol)'}. Nothing was changed.`);
+      `but ${hit ? 'another tab is attached' : 'no single chart page provably matches it (a tab not loaded or readable yet, or two tabs share the name and symbol)'}. Nothing was changed.`);
   }
 }
 

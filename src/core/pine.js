@@ -195,9 +195,12 @@ export function isBlankTemplate(source, templates, titles) {
   const tidy = String(source).replace(/\r\n?/g, '\n').split('\n')
     .filter(l => !/^\/\/ This Pine Script.* Mozilla Public License/.test(l) && !/^\/\/ © \S+\s*$/.test(l))
     .map(l => l.replace(/\s+$/, '')).join('\n')
-    .replace(/[']/g, '"').replace(/^\n+|\n+$/g, '')
-    .replace(/^(indicator|strategy)\("([^"\n]*)"/m, (all, kind, title) => (titles[kind].includes(title) ? kind + '("TITLE"' : all));
-  return templates.includes(tidy);
+    .replace(/[']/g, '"').replace(/^\n+|\n+$/g, '');
+  // TITLE is filled in from the template's side, so a script really titled "TITLE" matches nothing.
+  return templates.some(t => {
+    const kind = t.match(/^(indicator|strategy)\("TITLE"/m)?.[1];
+    return kind ? titles[kind].some(title => tidy === t.replace('TITLE', () => title)) : tidy === t;
+  });
 }
 
 const IS_BLANK_JS = (sourceExpression) =>
@@ -688,23 +691,7 @@ const MARKERS_JS = `
   })()
 `;
 
-const SOURCE_JS = `
-  (function() {
-    var m = ${FIND_MONACO};
-    return m ? m.editor.getValue() : null;
-  })()
-`;
-
 const hasErrors = (markers) => markers.some(e => e.severity >= 8);
-
-/** The names a study of this source can have on the chart: its title and short title. */
-export function studyNamesOf(source) {
-  const args = String(source || '').match(/^[ \t]*(?:indicator|strategy)\s*\(([\s\S]{0,400})/m)?.[1];
-  if (!args) return [];
-  const first = args.match(/^\s*(?:title\s*=\s*)?(["'])(.*?)\1(?:\s*,\s*(["'])(.*?)\3)?/);
-  const short = args.split(')')[0].match(/shorttitle\s*=\s*(["'])(.*?)\1/)?.[2];
-  return [first?.[2], first?.[4], short].filter(Boolean);
-}
 
 const CLICK_RUN_BUTTON_JS = `
   (function() {
@@ -723,7 +710,6 @@ const CLICK_RUN_BUTTON_JS = `
 export async function compile() {
   await ensurePineEditorOpen();
   const before = await evaluate(STUDIES_JS);
-  const names = studyNamesOf(await evaluate(SOURCE_JS));
 
   let clicked = null;
   for (let i = 0; i < 20 && !clicked; i++) {
@@ -732,34 +718,34 @@ export async function compile() {
   }
   if (!clicked) {
     const errors = (await evaluate(MARKERS_JS)) || [];
-    return { success: false, button_clicked: null, has_errors: hasErrors(errors), errors, study_added: null, study_updated: null,
+    return { success: false, button_clicked: null, has_errors: hasErrors(errors), errors, study_added: null, study_updated: null, studies_added: null,
       error: 'The add-to-chart / update-on-chart button did not appear within 5 s. Nothing was clicked.' };
   }
 
-  let errors = [], after = null, added = false, updated = false;
+  let errors = [], after = null, added = [], updated = false;
   for (let i = 0; i < 40; i++) {
     await delay(250);
     errors = (await evaluate(MARKERS_JS)) || [];
     after = await evaluate(STUDIES_JS);
     if (before && after) {
-      // Only a study named like this script counts; anything else on the chart may change on its own.
+      // The caller checks the names: a title cannot be read reliably from Pine source.
       const old = new Map(before.map(s => [s.id, s.sig]));
-      const mine = after.filter(s => names.includes(s.name));
-      added = mine.some(s => !old.has(s.id));
-      updated = mine.some(s => old.has(s.id) && old.get(s.id) !== s.sig);
+      added = after.filter(s => !old.has(s.id)).map(s => s.name);
+      updated = after.some(s => old.has(s.id) && old.get(s.id) !== s.sig);
     }
     // Markers can be stale right after the click, so give a compile error a second to settle.
-    if (added || updated || (i >= 3 && hasErrors(errors))) break;
+    if (added.length || updated || (i >= 3 && hasErrors(errors))) break;
   }
 
   const known = !!(before && after);
   const failed = hasErrors(errors);
-  const success = !failed && (added || updated);
+  const success = !failed && (added.length > 0 || updated);
   return {
     success, button_clicked: clicked, has_errors: failed, errors,
-    study_added: known ? added : null, study_updated: known ? updated : null,
+    study_added: known ? added.length > 0 : null, study_updated: known ? updated : null,
+    studies_added: known ? added : null,
     ...(success ? {} : { error: failed ? 'Compile errors; see errors.'
-      : '無法確認 (cannot confirm): the button was clicked, but no study named like this script was added or updated within 10 s. Check the chart.' }),
+      : '無法確認 (cannot confirm): the button was clicked, but no study was added or updated within 10 s. Check the chart.' }),
   };
 }
 
@@ -807,38 +793,40 @@ export async function save({ name } = {}) {
   const before = await getEditorState();
   if (await evaluate(RENAME_OPEN_JS)) throw new Error('A name dialog is already open. Close it first; nothing was saved.');
 
-  const byButton = await evaluate(CLICK_SAVE_BUTTON_JS);
-  if (!byButton) {
-    await openTitleMenu();
-    if (!await evaluate(menuItemJS('saveScript', 'click'))) {
-      await pressEscape();
-      throw new Error('Neither the Save button nor "Save script" in the Pine Editor menu was usable. Nothing was saved.');
+  let byButton = false, dialog = 'none', after = null, saved = false, cancelled = false;
+  try {
+    byButton = await evaluate(CLICK_SAVE_BUTTON_JS);
+    if (!byButton) {
+      await openTitleMenu();
+      if (!await evaluate(menuItemJS('saveScript', 'click'))) {
+        await pressEscape();
+        throw new Error('Neither the Save button nor "Save script" in the Pine Editor menu was usable. Nothing was saved.');
+      }
     }
-  }
 
-  // Untitled scripts get a name dialog
-  let dialog = 'none';
-  for (let i = 0; i < (before.is_untitled ? 15 : 4) && dialog === 'none'; i++) {
-    await delay(200);
-    dialog = await evaluate(SAVE_DIALOG_JS(name));
-  }
-  let confirmed = false;
-  if (dialog === 'ready') {
-    await delay(200);
-    confirmed = await evaluate(CONFIRM_SAVE_JS);
-  }
+    // Untitled scripts get a name dialog
+    for (let i = 0; i < (before.is_untitled ? 15 : 4) && dialog === 'none'; i++) {
+      await delay(200);
+      dialog = await evaluate(SAVE_DIALOG_JS(name));
+    }
+    let confirmed = false;
+    if (dialog === 'ready') {
+      await delay(200);
+      confirmed = await evaluate(CONFIRM_SAVE_JS);
+    }
 
-  let after = null, saved = false;
-  for (let i = 0; i < 30 && (dialog === 'none' || confirmed); i++) {
-    await delay(200);
-    after = await evaluate(EDITOR_STATE_JS);
-    // An untitled script is saved once it has a version or a name of its own.
-    saved = !!(after && !after.unsaved && (!before.is_untitled || after.version_label || !after.is_untitled))
-      && !(dialog === 'ready' && await evaluate(RENAME_OPEN_JS));
-    if (saved) break;
+    for (let i = 0; i < 30 && (dialog === 'none' || confirmed); i++) {
+      await delay(200);
+      after = await evaluate(EDITOR_STATE_JS);
+      // An untitled script is saved once it has a version or a name of its own.
+      saved = !!(after && !after.unsaved && (!before.is_untitled || after.version_label || !after.is_untitled))
+        && !(dialog === 'ready' && await evaluate(RENAME_OPEN_JS));
+      if (saved) break;
+    }
+  } finally {
+    // Never leave the name dialog on screen after a failure, including a read that threw.
+    if (!saved) cancelled = await evaluate(CANCEL_SAVE_JS).catch(() => false);
   }
-  // Never leave the name dialog on screen after a failure.
-  const cancelled = !saved && await evaluate(CANCEL_SAVE_JS);
 
   return {
     success: saved,

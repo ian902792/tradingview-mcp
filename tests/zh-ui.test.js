@@ -536,7 +536,6 @@ test('alert create is never held up by the active-tab check', async () => {
 const pineFake = ({ button = 'Add to chart', studies = [[]], way = 'no-button', ready = true, markers = [] } = {}) => startFakeCdp({
   respond: (e) => {
     if (e.includes("return 'no-button'")) return way;
-    if (e.includes('return m ? m.editor.getValue() : null')) return '//@version=6\nstrategy("Mine", shorttitle="M")';
     if (e.includes('found.el.click')) return button;
     if (e.includes('sig: JSON.stringify')) return studies.length > 1 ? studies.shift() : studies[0];
     if (e.includes('pristine_template')) return { script_title: 'Mine' };
@@ -580,14 +579,14 @@ test('with no way to open the Pine editor the error names what is missing, at on
 // ── Switching scripts with unsaved work, and the first save ──
 
 /** Editor that switches only once the unsaved-changes dialog is answered. */
-function switchFake({ title, saved = [], clean = false } = {}) {
+function switchFake({ title, saved = [], clean = false, readThrows = false } = {}) {
   const work = { editor_found: true, title, is_untitled: title === 'Untitled script', unsaved: !clean, pristine_template: false, line_count: 5 };
   let state = work, warning = false, rename = false;
   const answers = [];
   const source = '//@version=6\nindicator("Other")';
   return { answers, start: () => startFakeCdp({ respond: (e) => {
     if (e.includes('return !!(m && m.onScreen)')) return true;
-    if (e.includes('pristine_template')) return state;
+    if (e.includes('pristine_template')) return readThrows && rename ? { __throws: 'scripted read failure' } : state;
     const prompt = e.match(/var b = (true|false) \?/);
     if (prompt) {
       if (!warning) return null;
@@ -691,10 +690,10 @@ for (const [kind, other] of [['indicator', '我的策略'], ['indicator', 'My st
 
 const study = (id, name, sig = '1') => ({ id, name, sig });
 for (const [name, opts, expected] of [
-  ['only an unrelated study appears', { studies: [[], [study('u', 'Unrelated')]] }, [false, false, false]],
+  ['no study appears or changes', { studies: [[study('a', 'Mine')]] }, [false, false, false]],
   ['the studies cannot be read', { studies: [null] }, [false, null, null]],
   ['there is a compile error', { markers: [{ severity: 8, message: 'bad' }], studies: [[], [study('a', 'Mine')]] }, [false, true, false]],
-  ['the study appears under its short title', { studies: [[], [study('a', 'M')]] }, [true, true, false]],
+  ['a study appears, whatever its name', { studies: [[], [study('a', 'DB')]] }, [true, true, false]],
 ]) {
   for (const command of ['compile', 'raw-compile']) {
     test(`pine ${command} when ${name}`, async () => {
@@ -702,6 +701,7 @@ for (const [name, opts, expected] of [
       try {
         const out = JSON.parse((await runCli(['pine', command], fake.port)).stdout);
         assert.deepEqual([out.success, out.study_added, out.study_updated], expected);
+        assert.deepEqual(out.studies_added, expected[1] === null ? null : expected[1] ? [opts.studies.at(-1)[0].name] : []);
         if (!out.success) assert.ok(out.has_errors ? out.errors.length : /無法確認/.test(out.error));
       } finally { await fake.close(); }
     });
@@ -731,3 +731,49 @@ for (const [name, opts, open] of [['the empty shell', { shellOnly: true }, false
     } finally { await fake.close(); }
   });
 }
+
+// ── Third review: the reported counter-examples ──
+
+for (const [name, active, pages] of [
+  ['one of two same-named tabs has no page', { layout: 'One', symbol: 'AAPL' }, { p0: { layout: 'One', symbol: 'NASDAQ:AAPL' } }],
+  ['the active tab matches no page although the count agrees', { layout: 'Two', symbol: 'AAPL' },
+    { p0: { layout: 'One', symbol: 'NASDAQ:AAPL' }, p1: { layout: 'Three', symbol: 'NASDAQ:AAPL' } }],
+]) {
+  test(`the CLI changes nothing when ${name}`, async () => {
+    const fake = await desktop(active, pages);
+    try {
+      const r = await runCli(['symbol', 'MSFT'], fake.port);
+      assert.match(r.stderr, /ACTIVE_TAB_UNIDENTIFIED/);
+      assert.equal(fake.log.some(l => l.kind === 'evaluate' && l.expression.includes('setSymbol')), false);
+    } finally { await fake.close(); }
+  });
+}
+
+test('a chart tab without a symbol element is still counted', async () => {
+  const fake = await desktop({ layout: 'AI 回測', symbol: 'VRSN' }, PAGES);
+  try {
+    await runCli(['symbol', 'AAPL'], fake.port);
+    const { expression } = fake.log.find(l => l.kind === 'evaluate' && l.expression.includes('.tab.active'));
+    const tab = (...parts) => ({ id: 't', querySelector: sel => parts.find(p => sel.includes(p)) ? { textContent: '/ One' } : null });
+    const tabs = [tab('.layout-name'), tab('.layout-name', '.symbol'), tab()];
+    const got = vm.runInNewContext(expression, { document: { querySelector: () => tabs[0], querySelectorAll: () => tabs } });
+    assert.equal(got.chart_tabs, 2);
+  } finally { await fake.close(); }
+});
+
+for (const source of [TEMPLATES.indicator('TITLE'), TEMPLATES.strategy('TITLE')]) {
+  test(`a script really titled "TITLE" is user work: ${source.match(/^(\w+)\(/m)[1]}`, () => {
+    const s = editorState({ title: 'Untitled script', source });
+    assert.deepEqual([s.pristine_template, s.unsaved], [false, true]);
+  });
+}
+
+test('a first save whose read throws still cancels the name dialog', async () => {
+  const page_ = switchFake({ title: 'Untitled script', readThrows: true });
+  const fake = await page_.start();
+  try {
+    const r = await runCli(['pine', 'save', '--name', 'Desk'], fake.port);
+    assert.match(r.stderr + r.stdout, /scripted read failure/);
+    assert.deepEqual(page_.answers, ['cancel-name']);
+  } finally { await fake.close(); }
+});
