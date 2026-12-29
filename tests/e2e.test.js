@@ -23,6 +23,13 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import CDP from 'chrome-remote-interface';
+import { assertCdpAllowed } from '../src/connection.js';
+
+// This file is the one meant to drive the real TradingView, so its npm scripts allow it.
+// A bare `node --test` stays refused.
+if (['test:e2e', 'test:all', 'test:verbose', 'test:count'].includes(process.env.npm_lifecycle_event)) {
+  process.env.TV_ALLOW_LIVE_TEST = '1';
+}
 
 // CDP port — overridable via TV_CDP_PORT / CDP_PORT (the author's desktop
 // instance listens on 9223, not the default 9222). Run with:
@@ -77,6 +84,7 @@ describe('TradingView MCP — Full E2E (70 tools)', () => {
 
   before(async () => {
     try {
+      assertCdpAllowed(CDP_PORT, 'localhost');
       const targets = await CDP.List({ host: 'localhost', port: CDP_PORT });
       const chartTarget = targets.find(t => t.url && t.url.includes('tradingview.com/chart'));
       if (!chartTarget) throw new Error('No TradingView chart target found');
@@ -89,6 +97,7 @@ describe('TradingView MCP — Full E2E (70 tools)', () => {
       Input = client.Input;
       Page = client.Page;
     } catch (err) {
+      console.error(err.message);
       console.error(`Cannot connect to TradingView. Make sure it is running with --remote-debugging-port=${CDP_PORT}`);
       process.exit(1);
     }
