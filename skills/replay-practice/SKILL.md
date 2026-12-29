@@ -7,6 +7,8 @@ description: Practice trading in TradingView replay mode — step through histor
 
 You are guiding the user through replay-mode practice trading on TradingView.
 
+Steps that change the chart are refused on a protected chart: ask the user before passing `user_approved: true` (see `docs/LAYOUT_SAFETY.md`).
+
 ## Step 1: Setup
 
 1. `chart_set_symbol` — set the desired symbol
@@ -22,7 +24,7 @@ Before stepping through bars:
 
 ## Step 3: Step Through Bars
 
-Use `replay_step` to advance one bar at a time, or `replay_autoplay` for continuous play.
+Use `replay_step` to advance one bar at a time, or `replay_autoplay` for continuous play (it is a toggle: call it again to pause).
 
 After each significant move:
 1. `replay_status` — check current date, position, and P&L
@@ -44,6 +46,8 @@ After the practice session:
 1. `replay_status` — final P&L summary
 2. `capture_screenshot` — capture the final chart state
 3. `replay_stop` — exit replay mode
+
+`replay_status` gives only the position and realized P&L, so note each `replay_trade` result as you go to count trades and wins.
 
 Report:
 - Total trades taken

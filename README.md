@@ -412,17 +412,16 @@ The key flag: `--remote-debugging-port=9222`
 ## Testing
 
 ```bash
-# Requires TradingView running with --remote-debugging-port=9222
-npm test
-# Layout guard tests only (no TradingView connection)
+# No TradingView needed
+npm run test:unit
+# Layout guard and related tests only
 npm run test:safety
 ```
 
-29 tests covering: Pine Script static analysis, server-side compilation, and CLI routing.
-
 Tests run under `node --test` cannot connect to TradingView: CDP connections are refused unless
 `TV_ALLOW_LIVE_TEST=1`, which only `npm run test:e2e` (and the other scripts that include the e2e
-file) set. Local fake servers on other ports than 9222/9223 are allowed.
+file) set. Those need TradingView running with the CDP port open. Local fake servers on other ports
+than 9222/9223 are allowed.
 
 ## Architecture
 

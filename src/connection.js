@@ -308,7 +308,9 @@ export async function connect(targetId = null) {
       if (candidates.length === 0) {
         throw new Error(targetId
           ? `CDP target ${targetId} not found — is the tab still open?`
-          : 'No TradingView chart target found. Is TradingView open with a chart?');
+          : `No TradingView chart target found at ${CDP_HOST}:${CDP_PORT}. Is TradingView open with a chart? `
+            + 'The port may belong to another browser; set TV_CDP_PORT. '
+            + `(在 ${CDP_HOST}:${CDP_PORT} 找不到 TradingView 圖表頁，可能連到別的瀏覽器，用 TV_CDP_PORT 指定)`);
       }
       // Attach to the first candidate whose renderer actually answers.
       // A crashed/frozen renderer still shows up in /json/list, so a URL

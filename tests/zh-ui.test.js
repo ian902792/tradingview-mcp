@@ -431,6 +431,19 @@ test('the CLI changes nothing when no page matches the active tab, but still rea
   } finally { await fake.close(); }
 });
 
+test('no chart page: the error names host:port and suggests TV_CDP_PORT', async () => {
+  const fake = await startFakeCdp({ targets: [{ id: 'other', url: 'https://example.com/' }] });
+  try {
+    const r = await runCli(['status'], fake.port);
+    assert.equal(r.code, 2, r.stderr);
+    const out = JSON.parse(r.stderr);
+    assert.equal(out.success, false);
+    assert.ok(out.error.includes(`at 127.0.0.1:${fake.port}.`), out.error);
+    assert.match(out.error, /set TV_CDP_PORT.*可能連到別的瀏覽器，用 TV_CDP_PORT 指定/);
+    assert.equal(fake.log.some(l => l.kind === 'cdp'), false);
+  } finally { await fake.close(); }
+});
+
 /** Runs the CLI against a fake CDP endpoint; `until` may end it early. */
 function runCli(args, port, until) {
   return new Promise((resolve) => {
