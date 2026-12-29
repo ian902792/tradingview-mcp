@@ -2,6 +2,7 @@
  * Core indicator settings logic.
  */
 import { evaluate, safeString } from '../connection.js';
+import { sectionAliases } from './labels.js';
 
 const CHART_API = 'window.TradingViewApi._activeChartWidgetWV.value()';
 
@@ -137,14 +138,14 @@ export async function addStudyFromSearch({ query, match, section } = {}) {
       if (!dlg) return { error: 'dialog closed' };
       var scroll = dlg.querySelector('[class*="scroll"]') || dlg;
       var want = ${safeString(want.toLowerCase())};
-      var wantSection = ${section ? safeString(String(section).toLowerCase()) : 'null'};
+      var wantSection = ${section ? JSON.stringify(sectionAliases(section)) : 'null'};
       var rows = scroll.querySelectorAll('[class*="container"]');
       var section = null, exact = null, contains = null;
       for (var i = 0; i < rows.length; i++) {
         var r = rows[i];
         var h3 = r.querySelector('h3');
         if (h3 && h3.parentElement === r) { section = (h3.textContent || '').trim().toLowerCase(); continue; }
-        if (wantSection && section !== wantSection) continue;
+        if (wantSection && wantSection.indexOf(section) === -1) continue;
         var titleEl = r.querySelector('[class*="title"]');
         if (!titleEl) continue;
         var t = (titleEl.textContent || '').trim();

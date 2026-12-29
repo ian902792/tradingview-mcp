@@ -7,6 +7,9 @@ import { parseArgs } from 'node:util';
 /** @type {Map<string, { description: string, options?: object, handler: Function, subcommands?: Map<string, object> }>} */
 const commands = new Map();
 
+// A handler may set result[EXIT_CODE] to print its result and still exit non-zero.
+export const EXIT_CODE = Symbol('exitCode');
+
 export function register(name, config) {
   commands.set(name, config);
 }
@@ -132,7 +135,7 @@ async function execute(handler, values, positionals) {
   try {
     const result = await handler(values, positionals);
     console.log(JSON.stringify(result, null, 2));
-    await finish(0);
+    await finish(result?.[EXIT_CODE] ?? 0);
   } catch (err) {
     handleError(err);
   }

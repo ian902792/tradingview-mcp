@@ -25,7 +25,7 @@ export async function startFakeCdp({ respond = () => undefined, targets: pages =
   const log = [];
   let port;
   const targets = () => pages.map(p => ({
-    id: p.id, type: 'page', title: 'Fake ' + p.id, url: p.url,
+    id: p.id, type: 'page', title: p.title ?? 'Fake ' + p.id, url: p.url,
     webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/page/${p.id}`,
   }));
   const http = createServer((req, res) => {

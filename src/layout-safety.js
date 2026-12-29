@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, writeFile, readFile, unlink, rmdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { UNTITLED_SOURCE } from './core/labels.js';
 
 // The rule: automation never changes one of the user's protected charts without their yes.
 // A chart is protected when the layout actually loaded in the tab (its loaded layout ID, not the
@@ -254,7 +255,7 @@ export const EDITOR_SCRIPT_IDS = `(async()=>{
   let title=null;
   for(const b of document.querySelectorAll('[class*="nameButton"]')){if(b.offsetParent!==null){title=(b.textContent||'').trim();break;}}
   if(!title)return {title:null,ids:[]};
-  if(/^Untitled script/i.test(title))return {title,ids:[],untitled:true};
+  if(new RegExp(${JSON.stringify(UNTITLED_SOURCE)},'i').test(title))return {title,ids:[],untitled:true};
   try{const r=await fetch('https://pine-facade.tradingview.com/pine-facade/list/?filter=saved',{credentials:'include'});
     if(!r.ok)return {title,ids:[],error:'HTTP '+r.status};
     return {title,ids:(await r.json()).filter(s=>s.scriptName===title||s.scriptTitle===title).map(s=>s.scriptIdPart)};

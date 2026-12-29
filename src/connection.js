@@ -125,16 +125,37 @@ export async function getClient() {
 // `.tabs-container .tab.active`, labelled with its layout name and symbol.
 // document.visibilityState can't be used: once a tab has been shown it keeps
 // reporting 'visible' after the user moves to another tab.
+// Layout ID of every tab, by tab element id. The shell's tab bar keeps each tab's URL in React
+// state; it is the only language-independent way to tell tabs with the same symbol apart.
+export const SHELL_TAB_CHART_IDS_JS = `(function() {
+  var ids = {};
+  try {
+    var el = document.querySelector('.tabs-container');
+    var key = el && Object.keys(el).find(function(k) { return k.indexOf('__reactFiber$') === 0; });
+    for (var f = key ? el[key] : null; f; f = f.return) {
+      var tabs = f.stateNode && f.stateNode.state && f.stateNode.state.tabs;
+      if (!Array.isArray(tabs)) continue;
+      tabs.forEach(function(t) {
+        var m = String(t.url || '').match(/\\/chart\\/([^/?#]+)/);
+        if (m) ids[t.id] = m[1];
+      });
+      break;
+    }
+  } catch (e) { /* unknown tab bar: match by layout name and symbol */ }
+  return ids;
+})()`;
 const ACTIVE_TAB_JS = `(function() {
   var a = document.querySelector('.tabs-container .tab.active');
   if (!a) return null;
   var n = a.querySelector('.layout-name'), s = a.querySelector('.symbol');
-  return { id: a.id, layout: n ? n.textContent.trim() : null, symbol: s ? s.textContent.trim() : null };
+  return { id: a.id, layout: n ? n.textContent.trim() : null, symbol: s ? s.textContent.trim() : null,
+    chart_id: ${SHELL_TAB_CHART_IDS_JS}[a.id] || null };
 })()`;
 export const PAGE_TAB_JS = `(function() {
   try {
     var api = window.TradingViewApi;
-    return { layout: api.layoutName ? api.layoutName() : null, symbol: api._activeChartWidgetWV.value().symbol() };
+    var m = location.pathname.match(/\\/chart\\/([^/]+)/);
+    return { layout: api.layoutName ? api.layoutName() : null, symbol: api._activeChartWidgetWV.value().symbol(), chart_id: m ? m[1] : null };
   } catch (e) { return null; }
 })()`;
 
@@ -167,10 +188,13 @@ export async function getActiveShellTab() {
 
 const bareSymbol = (s) => String(s || '').split(':').pop().toUpperCase();
 
-// 2 = same layout and symbol, 1 = same layout, 0 = different tab
-function tabMatch(active, page) {
-  if (!active || !page || !active.layout || page.layout !== active.layout) return 0;
-  return !active.symbol || bareSymbol(active.symbol) === bareSymbol(page.symbol) ? 2 : 1;
+// 4/3 = same layout ID (with/without the same symbol), 2/1 = same layout name, 0 = different tab
+export function tabMatch(active, page) {
+  if (!active || !page) return 0;
+  const sameSymbol = !active.symbol || bareSymbol(active.symbol) === bareSymbol(page.symbol);
+  if (active.chart_id && page.chart_id) return active.chart_id === page.chart_id ? (sameSymbol ? 4 : 3) : 0;
+  if (!active.layout || page.layout !== active.layout) return 0;
+  return sameSymbol ? 2 : 1;
 }
 
 async function adopt(c, target) {
@@ -193,7 +217,7 @@ export async function followActiveTab() {
   if (!client) return; // the first connect() already picks the active tab
   let active, page;
   try { active = await getActiveShellTab(); } catch { return; }
-  if (!active || !active.layout) return;
+  if (!active || (!active.layout && !active.chart_id)) return;
   try { page = await evalOn(client, PAGE_TAB_JS, 'Tab probe'); } catch { return; } // getClient() handles dead clients
   if (tabMatch(active, page) > 0) return;
   try { await client.close(); } catch {}
@@ -237,7 +261,7 @@ export async function connect(targetId = null) {
           );
           if (!active) return await adopt(c, target);
           const score = tabMatch(active, await evalOn(c, PAGE_TAB_JS, 'Tab probe'));
-          if (score === 2) {
+          if (score === (active.chart_id ? 4 : 2)) {
             if (best) { try { await best.c.close(); } catch {} }
             return await adopt(c, target);
           }

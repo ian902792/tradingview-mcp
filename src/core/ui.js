@@ -2,6 +2,7 @@
  * Core UI automation logic.
  */
 import { evaluate, evaluateAsync, getClient } from '../connection.js';
+import { words, exactSource } from './labels.js';
 
 export async function click({ by, value }) {
   const escaped = JSON.stringify(value);
@@ -76,19 +77,9 @@ export async function openPanel({ panel, action }) {
     // data-name on current builds and is found by its visible text
     // ("Trading Panel" / "交易"), so it falls through to a bilingual text scan.
     const selectorMap = {
-      'watchlist': {
-        dataNames: ['base', 'base-watchlist-widget-button'],
-        ariaLabels: ['Watchlist', 'Watchlist, details, and news', '觀察清單', '觀察清單、詳情和新聞'],
-      },
-      'alerts': {
-        dataNames: ['alerts', 'alerts-button'],
-        ariaLabels: ['Alerts', '快訊'],
-      },
-      'trading': {
-        dataNames: ['trading', 'trading-button'],
-        ariaLabels: ['Trading Panel', '交易面板'],
-        texts: ['Trading Panel', '交易'],
-      },
+      'watchlist': { dataNames: ['base', 'base-watchlist-widget-button'], ariaLabels: words('watchlist') },
+      'alerts': { dataNames: ['alerts', 'alerts-button'], ariaLabels: words('alerts') },
+      'trading': { dataNames: ['trading', 'trading-button'], ariaLabels: words('tradingPanel'), texts: words('tradingText') },
     };
     const sel = selectorMap[panel];
     const result = await evaluate(`
@@ -186,7 +177,7 @@ export async function layoutSwitch({ name }) {
       var btns = document.querySelectorAll('button');
       for (var i = 0; i < btns.length; i++) {
         var text = btns[i].textContent.trim();
-        if (/open anyway|don't save|discard|不儲存|不保存|仍然開啟|仍然打开|放棄|放弃/i.test(text)) {
+        if (new RegExp(${JSON.stringify(exactSource('discardAndOpen'))}, 'i').test(text)) {
           btns[i].click();
           return true;
         }

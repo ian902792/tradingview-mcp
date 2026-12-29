@@ -8,6 +8,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { launch } from '../src/core/health.js';
+import { CDP_PORT } from '../src/connection.js';
 
 const MSIX_DIR = 'C:\\Program Files\\WindowsApps\\TradingView.Desktop_3.1.0.7818_x64__n534cwy3pjxzj';
 const MSIX_EXE = `${MSIX_DIR}\\TradingView.exe`;
@@ -73,7 +74,7 @@ describe('launch() — debug port already open', () => {
     const result = await launch({ _deps: deps });
     assert.equal(result.success, true);
     assert.equal(result.already_running, true);
-    assert.equal(result.cdp_url, 'http://127.0.0.1:9222');
+    assert.equal(result.cdp_url, `http://127.0.0.1:${CDP_PORT}`);
     assert.equal(state.killed, 0);
     assert.equal(state.storeCalls.length, 0);
     assert.equal(state.spawned.length, 0);
@@ -86,10 +87,10 @@ describe('launch() — Microsoft Store (MSIX) build', { skip: !onWindows }, () =
     const result = await launch({ _deps: deps });
     assert.equal(result.success, true);
     assert.equal(result.launch_method, 'com_activation');
-    assert.equal(result.cdp_url, 'http://127.0.0.1:9222');
+    assert.equal(result.cdp_url, `http://127.0.0.1:${CDP_PORT}`);
     assert.equal(state.spawned.length, 0);
     assert.equal(state.copies.length, 0);
-    assert.deepEqual(state.storeCalls, [{ cdpPort: 9222, killFirst: true }]);
+    assert.deepEqual(state.storeCalls, [{ cdpPort: CDP_PORT, killFirst: true }]);
   });
 
   it('passes kill_existing:false through to the launcher', async () => {

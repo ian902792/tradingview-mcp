@@ -4,6 +4,7 @@ import { SNAPSHOT, validate, backup, withLock, hash, ROOT, guardedExpression, ve
 // protectedChartsUsingScript.
 export { usesScript, protectedChartsUsingScript } from './layout-safety.js';
 import { FIND_MONACO, OPEN_EDITOR, CLICK_PINE_BUTTON } from './core/pine.js';
+import { words } from './core/labels.js';
 // Pine edits compile by adding the script to the chart: on a protected chart that needs the
 // user's yes (user_approved), checked by validate().
 
@@ -79,7 +80,7 @@ export async function updatePine(args,deps) {
    // No global keyboard shortcut or generic Save button. Recheck layout and editor before compiling.
    before=await run(SNAPSHOT);validate(before,{layout_id:args.layout_id,chart_id:args.chart_id},{protection:prot,approved:args.user_approved===true});
    await run(guardedExpression(before,`const m=${EDITOR};if(!(${sameSourceExpression('m?.editor.getValue()',args.source)}))throw Error('PINE_SOURCE_CHANGED');
-    const pending=[...document.querySelectorAll('[data-qa-id="no-btn"]')].filter(b=>b.parentElement?.parentElement?.textContent.includes("Save this script before adding?"));if(pending.length>1)throw Error('AMBIGUOUS_PINE_CONFIRMATION');pending[0]?.click();m.editor.focus();
+    const pending=[...document.querySelectorAll('[data-qa-id="no-btn"]')].filter(b=>${q(words('saveBeforeAdding'))}.some(t=>b.parentElement?.parentElement?.textContent.includes(t)));if(pending.length>1)throw Error('AMBIGUOUS_PINE_CONFIRMATION');pending[0]?.click();m.editor.focus();
     const action=m.editor.getSupportedActions().find(x=>x.id.endsWith(':add.to.chart'));
     if(!action)throw Error('PINE_COMPILE_ACTION_UNAVAILABLE');await action.run();`));
    let status,after;
@@ -150,7 +151,7 @@ export function registerPineDevelopment(server,{z,connect,listTargets,root=ROOT,
     await backup(root,s,'pine_development_inspect');
     if(!await run(EDITOR_STATE)){
      // Same open sequence as core/pine.js ensurePineEditorOpen, inside the identity check.
-     await run(guardedExpression(s,`${OPEN_EDITOR};${CLICK_PINE_BUTTON};`));
+     await run(guardedExpression(s,`${OPEN_EDITOR};await ${CLICK_PINE_BUTTON};`));
     }
     // Up to 30s: the first open after TradingView starts can take well over 10s (9dd3d15).
     let editor;for(let i=0;i<100;i++){editor=await run(EDITOR_STATE);if(editor)break;await delay(300);}

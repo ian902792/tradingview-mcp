@@ -4,6 +4,21 @@ This fork tracks [tradesdontlie/tradingview-mcp](https://github.com/tradesdontli
 
 ## Unreleased
 
+### Traditional Chinese interface
+
+- English and Traditional Chinese are both supported. Interface text is collected in
+  `src/core/labels.js`; Traditional Chinese wording comes from TradingView's own translations,
+  replacing guessed words that never matched.
+- New tab page (`新頁籤`, layout name field, Create button), Pine Editor (opens from the Products
+  menu when the toolbar has no Pine button; Create new, Save, Open script; untitled script and
+  blank templates), layout safety's untitled-script check, dialogs, panels and `tv_ui_state`.
+- The untouched 14-line blank strategy template no longer counts as unsaved work.
+- `tv tab new` passes `--layout` and `--name` through.
+- `tab_list` / `tab_switch` identify tabs by layout ID, so two tabs showing the same symbol are
+  told apart. A tab whose page cannot be identified is reported `ambiguous`.
+- New `tv selfcheck` (read-only; exit 1 when an element is missing).
+- `npm audit fix`.
+
 ### Tool annotations
 
 - Every tool declares MCP annotations from its layout-guard class: read tools `readOnlyHint: true`,

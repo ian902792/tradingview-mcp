@@ -6,6 +6,7 @@
  * search UI so bare tickers resolve the same way they do for a human.
  */
 import { evaluate, evaluateAsync, getClient } from '../connection.js';
+import { LABELS, words } from './labels.js';
 
 // TV renamed the right-rail button: current builds use data-name="base" with
 // aria-label "Watchlist, details, and news"; older builds used
@@ -14,12 +15,13 @@ import { evaluate, evaluateAsync, getClient } from '../connection.js';
 // "自选表、详情和新闻", zh-TW "觀察清單、詳情和新聞"), so match data-name first and keep the labels as a
 // fallback for builds that lack it. The "base" lookup is scoped to the
 // widgetbar because that value is generic enough to collide elsewhere.
-const WL_BUTTON_JS = `(document.querySelector('[data-name="base-watchlist-widget-button"]')
-  || document.querySelector('[class*="widgetbar"] [data-name="base"]')
-  || document.querySelector('[aria-label="Watchlist, details, and news"]')
-  || document.querySelector('[aria-label="觀察清單、詳情和新聞"]')
-  || document.querySelector('[aria-label^="Watchlist"]')
-  || document.querySelector('[aria-label^="觀察清單"]'))`;
+const ariaSelector = (op, w) => `document.querySelector(${JSON.stringify(`[aria-label${op}="${w}"]`)})`;
+export const WL_BUTTON_JS = `(${[
+  `document.querySelector('[data-name="base-watchlist-widget-button"]')`,
+  `document.querySelector('[class*="widgetbar"] [data-name="base"]')`,
+  ...words('watchlist').map(w => ariaSelector('', w)),
+  ...[LABELS.watchlist.en[0], LABELS.watchlist.zhHant[0]].map(w => ariaSelector('^', w)),
+].join('\n  || ')})`;
 
 // The watchlist widget lazy-loads after the panel opens; a fixed 500ms wait
 // raced it (issue #164). Poll until its Add-symbol button or rows exist.
@@ -129,10 +131,8 @@ export async function add({ symbol }) {
   const addClicked = await evaluate(`
     (function() {
       var btn = document.querySelector('[data-name="add-symbol-button"]')
-        || document.querySelector('[aria-label="Add symbol"]')
-        || document.querySelector('[aria-label*="Add symbol"]')
-        || document.querySelector('[aria-label="新增商品"]')
-        || document.querySelector('[aria-label*="新增商品"]');
+        || document.querySelector(${JSON.stringify(words('addSymbol').map(w => `[aria-label="${w}"]`).join(', '))})
+        || document.querySelector(${JSON.stringify(words('addSymbol').map(w => `[aria-label*="${w}"]`).join(', '))});
       if (!btn || btn.offsetParent === null) return { found: false };
       btn.click();
       return { found: true };
