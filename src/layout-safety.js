@@ -27,7 +27,7 @@ export const READ_TOOLS = new Set([
 export const ACCOUNT_TOOLS = new Set([
   'alert_create', 'alert_delete', 'watchlist_add', 'watchlist_add_bulk', 'watchlist_remove',
   'tv_launch', 'tab_new', 'tab_close', 'tab_switch', 'layout_new', 'session_save', 'ui_fullscreen',
-  'pine_set_source', 'pine_open', 'ui_hover', 'ui_open_panel',
+  'pine_set_source', 'pine_open', 'ui_hover', 'ui_open_panel', 'replay_drill_finish',
 ]);
 // Tools that may change the chart in the active tab. Checked: refused on a protected chart
 // without user_approved.
@@ -37,7 +37,7 @@ export const CHART_TOOLS = new Set([
   'draw_shape', 'draw_clear', 'draw_remove_one', 'morning_brief', 'batch_run',
   'pane_set_layout', 'pane_focus', 'pane_set_symbol',
   'pine_new', 'pine_compile', 'pine_save', 'pine_smart_compile',
-  'replay_start', 'replay_step', 'replay_autoplay', 'replay_stop', 'replay_trade',
+  'replay_start', 'replay_step', 'replay_autoplay', 'replay_stop', 'replay_trade', 'replay_drill_start', 'replay_drill_next',
   'layout_switch', 'ui_evaluate', 'ui_click', 'ui_keyboard', 'ui_type_text', 'ui_mouse_click', 'ui_scroll',
 ]);
 // Chart tools that can save the Pine script bound to the editor. Saving updates the script on

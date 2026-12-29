@@ -52,7 +52,7 @@ const READ = ['chart_get_state', 'chart_get_visible_range', 'symbol_info', 'symb
   'pine_get_source', 'pine_get_errors', 'pine_get_console', 'pine_editor_state', 'indicator_search'];
 const ACCOUNT = ['alert_create', 'alert_delete', 'watchlist_add', 'watchlist_add_bulk', 'watchlist_remove', 'tv_launch',
   'tab_new', 'tab_close', 'tab_switch', 'layout_new', 'session_save', 'ui_fullscreen',
-  'pine_set_source', 'pine_open', 'ui_hover', 'ui_open_panel'];
+  'pine_set_source', 'pine_open', 'ui_hover', 'ui_open_panel', 'replay_drill_finish'];
 // Each checked tool with arguments a caller would send.
 const CHECKED = {
   chart_set_symbol: { symbol: 'A' }, chart_set_timeframe: { timeframe: '60' }, chart_set_type: { chart_type: 'Candles' },
@@ -64,6 +64,7 @@ const CHECKED = {
   pane_set_layout: { layout: '2h' }, pane_focus: { index: 0 }, pane_set_symbol: { index: 0, symbol: 'A' },
   pine_new: { type: 'indicator' }, pine_compile: {}, pine_save: {}, pine_smart_compile: {},
   replay_start: {}, replay_step: {}, replay_autoplay: {}, replay_stop: {}, replay_trade: { action: 'buy' },
+  replay_drill_start: { file: '/nonexistent' }, replay_drill_next: {},
   layout_switch: { name: 'x' }, ui_evaluate: { expression: '1' }, ui_click: { by: 'text', value: 'x' },
   ui_keyboard: { key: 'Escape' }, ui_type_text: { text: 'x' }, ui_mouse_click: { x: 1, y: 1 }, ui_scroll: { direction: 'down' },
 };

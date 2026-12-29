@@ -55,6 +55,11 @@ export const LABELS = Object.freeze({
     zhHant: ['不儲存', '捨棄', '放棄更改', '放棄', '仍然開啟'], zhHans: ['不保存', '放弃', '仍然打开'] }, // 仍然開啟 UNVERIFIED
   saveBeforeAdding: { en: ['Save this script before adding?'], zhHant: ['新增前是否儲存此腳本？'] },
 
+  // Replay dialogs
+  replayWord:      { en: ['Replay'], zhHant: ['重播'] },
+  cancel:          { en: ['Cancel'], zhHant: ['取消'] },
+  continueWord:    { en: ['Continue'], zhHant: ['繼續'] },
+
   // Indicators dialog section headings
   technicals:      { en: ['Technicals'], zhHant: ['技術指標', '技術'] },
   community:       { en: ['Community'], zhHant: ['社群'] },

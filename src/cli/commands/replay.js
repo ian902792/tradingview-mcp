@@ -1,5 +1,6 @@
 import { register } from '../router.js';
 import * as core from '../../core/replay.js';
+import * as drill from '../../core/replay-drill.js';
 
 register('replay', {
   description: 'Replay mode controls',
@@ -11,6 +12,39 @@ register('replay', {
         date: { type: 'string', short: 'd', description: 'Start date (YYYY-MM-DD)' },
       },
       handler: (opts) => core.start({ date: opts.date }),
+    }],
+    ['drill-start', {
+      changesChart: true,
+      description: 'Drill: load a question and open replay at its date',
+      options: {
+        file: { type: 'string', short: 'f', description: 'questions.json or one question JSON' },
+        id: { type: 'string', description: 'Question id in the bank, e.g. Q01' },
+        symbol: { type: 'string' }, date: { type: 'string' }, pivot: { type: 'string' }, stop: { type: 'string' }, close: { type: 'string' },
+        future: { type: 'string', description: 'future_daily.json path' },
+        'log-path': { type: 'string', description: 'Record file (JSONL)' },
+        rerun: { type: 'boolean', description: 'Run a recorded question again' },
+      },
+      handler: (opts) => drill.start({ ...opts, log_path: opts['log-path'] }),
+    }],
+    ['drill-next', {
+      changesChart: true,
+      description: 'Drill: fast-forward to the next event',
+      options: {
+        decision: { type: 'string', description: 'Decision at the previous stop' },
+        reason: { type: 'string', description: 'Why' },
+        'wait-play': { type: 'boolean', description: 'Wait for the play button first (overshoots a few bars; 要準確停點請用 drill-next)' },
+        'wait-seconds': { type: 'string', description: 'Default 300' },
+      },
+      handler: (opts) => drill.next({ decision: opts.decision, reason: opts.reason, wait_play: opts['wait-play'], wait_seconds: opts['wait-seconds'] }),
+    }],
+    ['drill-finish', {
+      description: 'Drill: save the record',
+      options: {
+        decision: { type: 'string' }, reason: { type: 'string' },
+        incomplete: { type: 'boolean', description: 'Save what the last stop saw, marked incomplete' },
+        decisions: { type: 'string', description: 'JSON array [{stop,decision,reason}]' },
+      },
+      handler: (opts) => drill.finish(opts),
     }],
     ['step', {
       changesChart: true,

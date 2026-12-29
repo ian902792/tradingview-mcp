@@ -370,3 +370,14 @@ describe('status()', () => {
     assert.equal(result.realized_pnl, 123.45);
   });
 });
+
+describe('getReplayApi() loading', () => {
+  it('loads replayApi() before the path is used', async () => {
+    const { LOAD_REPLAY_JS } = await import('../src/connection.js');
+    let loaded = false;
+    const window = { TradingViewApi: { replayApi: async () => { loaded = true; } } };
+    const vm = await import('node:vm');
+    await vm.runInNewContext(LOAD_REPLAY_JS, { window });
+    assert.equal(loaded, true);
+  });
+});
