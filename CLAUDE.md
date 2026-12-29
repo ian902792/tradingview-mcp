@@ -8,6 +8,8 @@ Never change one of the user's protected charts without their yes. A chart is pr
 
 ## Maintenance notes (維護須知)
 
+On this Mac, always write commands as `TV_CDP_PORT=9223 node src/cli/index.js …`; the default 9222 is a different browser.
+
 This fork is maintained by us. Read before changing code.
 
 **Production** — `~/GitHub/tradingview-mcp` is the live copy; a merge takes effect only after `git pull` there. SwingTradeLab runs these CLI commands daily, so their arguments, JSON output and exit codes (`src/cli/router.js`) must not change: `status`, `info`, `search`, `quote`, `symbol`, `screener read`, `alert list` / `create` / `delete`, `ui eval --code`. (`--code` is not a declared option: lenient parsing leaves the expression as a positional, so `--code <js>` works and `--code=<js>` does not.)
