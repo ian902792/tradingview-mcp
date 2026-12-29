@@ -25,12 +25,14 @@ export function registerAlertTools(server) {
     catch (err) { return jsonResult({ success: false, error: err.message }, true); }
   });
 
-  server.tool('alert_delete', 'Delete a specific alert by id, or all active alerts', {
-    alert_id: z.coerce.number().optional().describe('Alert id to delete (from alert_list)'),
-    delete_all: booleanParam().optional().describe('Delete all alerts (needs expected_count)'),
-    expected_count: z.coerce.number().int().optional().describe('With delete_all: how many alerts you expect to delete (from alert_list). Any other count deletes nothing'),
-  }, async ({ alert_id, delete_all, expected_count }) => {
-    try { return jsonResult(await core.deleteAlerts({ alert_id, delete_all, expected_count })); }
+  // A numeric string is still accepted for alert_id; booleans and arrays are not turned into ids.
+  const id = z.number().int().positive();
+  server.tool('alert_delete', 'Delete alerts by id (from alert_list). There is no delete-all: name every alert to delete', {
+    alert_id: z.preprocess((v) => (typeof v === 'string' && /^\d+$/.test(v) ? Number(v) : v), id).optional().describe('Alert id to delete'),
+    alert_ids: z.array(id).optional().describe('Several alert ids to delete'),
+    delete_all: booleanParam().optional().describe('Not supported: true is refused and nothing is deleted'),
+  }, async ({ alert_id, alert_ids, delete_all }) => {
+    try { return jsonResult(await core.deleteAlerts({ alert_id, alert_ids, delete_all })); }
     catch (err) { return jsonResult({ success: false, error: err.message }, true); }
   });
 }

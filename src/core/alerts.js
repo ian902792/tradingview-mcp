@@ -22,10 +22,9 @@ async function checkSymbol(symbol, search) {
   const m = /^([A-Z0-9_]+):([A-Z0-9_.!&\-/]+)$/.exec(wanted);
   if (!m) throw new Error(`symbol must be EXCHANGE:SYMBOL (e.g. NASDAQ:AAPL), got: ${symbol}`);
   const [, exchange, ticker] = m;
-  // The exchange shown ("NYSE Arca") is not always the id in the symbol ("AMEX:SPY"), so any of the
-  // result's ids may match. The search lists only the first few hits: retry with the full name.
-  const same = (r) => r.symbol.toUpperCase() === ticker
-    && (r.exchange_ids || [r.exchange]).some((id) => String(id).replace(/\s+/g, '').toUpperCase() === exchange);
+  // The exchange shown is not always the one in the symbol (prefix BCBA, exchange BYMA), so only
+  // the result's exchange id is compared. The search lists only the first few hits: retry with the full name.
+  const same = (r) => r.symbol.toUpperCase() === ticker && String(r.exchange_id).toUpperCase() === exchange;
   let found = false;
   for (const query of [ticker, wanted]) {
     const { results } = await search({ query, withIds: true });
@@ -44,9 +43,9 @@ export async function create({ condition, price, message, expiration_days, symbo
   // stock-screening sync need to outlive a 30-day hold, so callers may pass a longer horizon.
   const days = Number.isFinite(Number(expiration_days)) && Number(expiration_days) > 0
     ? Number(expiration_days) : 30;
-  const key = String(condition || 'crossing').trim().toLowerCase();
+  const key = String(condition === undefined ? 'crossing' : condition).trim().toLowerCase();
   if (!Object.hasOwn(CONDITION_TYPE_MAP, key)) {
-    throw new Error(`Unknown condition: ${condition}. Use crossing, greater_than or less_than.`);
+    throw new Error(`Unknown condition: "${condition}". Use crossing, greater_than or less_than.`);
   }
   const condType = CONDITION_TYPE_MAP[key];
   const wanted = symbol === undefined || symbol === null ? null
@@ -127,9 +126,16 @@ export async function list({ _deps } = {}) {
   // Use pricealerts REST API — returns structured data with alert_id, symbol, price, conditions
   const result = await runAsync(`
     fetch('https://pricealerts.tradingview.com/list_alerts', { credentials: 'include' })
-      .then(function(r) { return r.json(); })
+      .then(function(r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
+      })
       .then(function(data) {
         if (data.s !== 'ok' || !Array.isArray(data.r)) return { alerts: [], error: data.errmsg || 'Unexpected response' };
+        // A row may lack a symbol, but one without an id means the list cannot be trusted.
+        if (!data.r.every(function(a) { return a && Number.isSafeInteger(a.alert_id) && a.alert_id > 0; })) {
+          return { alerts: [], error: 'Unexpected response: an alert has no valid alert_id' };
+        }
         return {
           alerts: data.r.map(function(a) {
             var sym = '';
@@ -149,38 +155,28 @@ export async function list({ _deps } = {}) {
           })
         };
       })
-      .catch(function(e) { return { alerts: [], error: e.message }; })
+      .catch(function(e) { return { alerts: [], error: (e && e.message) || 'Could not read the alert list' }; })
   `);
-  const error = result?.error || (Array.isArray(result?.alerts) ? undefined : 'Could not read the alert list');
-  if (error) return { success: false, alert_count: 0, source: 'internal_api', alerts: [], error };
+  if (result?.error !== undefined || !Array.isArray(result?.alerts)) {
+    const error = String(result?.error || 'Could not read the alert list');
+    return { success: false, alert_count: 0, source: 'internal_api', alerts: [], error };
+  }
   return { success: true, alert_count: result.alerts.length, source: 'internal_api', alerts: result.alerts };
 }
 
-export async function deleteAlerts({ delete_all, alert_ids, alert_id, expected_count, _deps } = {}) {
+// Deletes only the alerts named by id. There is deliberately no "delete all": the list can change
+// between counting it and deleting, and a wrong list read once cost every alert on the account.
+export async function deleteAlerts({ delete_all, alert_ids, alert_id, _deps } = {}) {
   const run = _deps?.evaluate || evaluate;
-  // Resolve the set of alert ids to delete.
-  let ids = [];
-  if (Array.isArray(alert_ids)) ids = ids.concat(alert_ids);
-  if (alert_id != null) ids.push(alert_id);
-  if (delete_all) {
-    // Deleting everything needs the number the caller expects to lose.
-    const listed = await list({ _deps });
-    const refuse = (why) => ({ success: false, source: 'internal_api', error: `${why} Nothing was deleted.` });
-    if (!listed.success) return refuse(`Could not list alerts: ${listed.error}.`);
-    const count = listed.alerts.length;
-    if (expected_count === undefined || expected_count === null) {
-      return refuse(`Deleting all alerts needs the expected count (expected_count, or --expect in the CLI). There are ${count} alerts now.`);
-    }
-    if (Number(expected_count) !== count) {
-      return refuse(`Expected ${expected_count} alerts but there are ${count} alerts now.`);
-    }
-    // Only the alerts just counted: ids passed alongside delete_all are ignored.
-    ids = listed.alerts.map((a) => a.alert_id);
+  const refuse = (why) => ({ success: false, source: 'internal_api', error: `${why} Nothing was deleted.` });
+  if (delete_all !== undefined && delete_all !== false) {
+    return refuse('Deleting all alerts is not supported: list the alerts, then delete them by id.');
   }
-  ids = ids.filter((x) => x != null);
-  if (!ids.length) {
-    return { success: false, source: 'internal_api', error: delete_all ? 'No alerts to delete.' : 'Provide delete_all: true or an alert_id to delete.' };
-  }
+  if (alert_ids !== undefined && !Array.isArray(alert_ids)) return refuse('alert_ids must be an array of alert ids.');
+  const given = [...(alert_ids || []), ...(alert_id === undefined ? [] : [alert_id])];
+  if (!given.length) return refuse('Provide alert_id or alert_ids.');
+  if (!given.every((id) => Number.isSafeInteger(id) && id > 0)) return refuse('Every alert id must be a positive integer.');
+  const ids = [...new Set(given)];
 
   const result = await run(`
     (function() {

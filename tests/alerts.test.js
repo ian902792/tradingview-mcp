@@ -5,7 +5,11 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
+import { z } from 'zod';
+import { startFakeCdp } from './helpers/fake-cdp.js';
+import { registerAlertTools } from '../src/tools/alerts.js';
 import { fileURLToPath } from 'node:url';
 import { create, list, deleteAlerts, filterAlerts } from '../src/core/alerts.js';
 import { assertCdpAllowed } from '../src/connection.js';
@@ -19,7 +23,7 @@ const RAW = [
 ];
 
 // Stands in for the TradingView page: runs the JS we send and records every POST.
-function page({ listResponse = { s: 'ok', r: RAW }, fetchError, chartSymbol = 'NYSE:IBM' } = {}) {
+function page({ listResponse = { s: 'ok', r: RAW }, fetchError, status = 200, chartSymbol = 'NYSE:IBM' } = {}) {
   const state = { posts: [], chartReads: 0 };
   class XMLHttpRequest {
     open(method, url) { this.url = url; }
@@ -30,12 +34,12 @@ function page({ listResponse = { s: 'ok', r: RAW }, fetchError, chartSymbol = 'N
   const context = {
     XMLHttpRequest, Date, JSON,
     window: { TradingViewApi: { _activeChartWidgetWV: { value: () => ({ _chartWidget: { model: () => ({ mainSeries: () => series }) } }) } } },
-    fetch: async () => { if (fetchError) throw new Error(fetchError); return { json: async () => listResponse }; },
+    fetch: async () => { if (fetchError !== undefined) throw new Error(fetchError); return { ok: status < 300, status, json: async () => listResponse }; },
   };
   const evaluate = async (js) => structuredClone(await vm.runInNewContext(js, context));
   const search = async ({ query }) => ({ results: [
-    { symbol: 'AAPL', exchange: 'NASDAQ' },
-    { symbol: 'SPY', exchange: 'NYSE Arca', exchange_ids: ['AMEX', 'NYSE Arca'] },
+    { symbol: 'AAPL', exchange: 'NASDAQ', exchange_id: 'NASDAQ' },
+    { symbol: 'SPY', exchange: 'NYSE Arca', exchange_id: 'AMEX' },
   ].filter((r) => query.endsWith(r.symbol)) });
   return { ...state, state, _deps: { evaluate, evaluateAsync: evaluate, symbolSearch: search } };
 }
@@ -63,11 +67,39 @@ describe('alert create', () => {
   });
 
   it('refuses a malformed or unknown symbol without sending', async () => {
-    for (const symbol of ['AAPL', '', 'NASDAQ:', 'A:B:C', 'NASDAQ:AA PL', 'NYSE:AAPL', 'NASDAQ:ZZZZ']) {
+    for (const symbol of ['AAPL', '', 'NASDAQ:', 'A:B:C', 'NASDAQ:AA PL', 'NYSE:AAPL', 'NYSEARCA:SPY', 'NASDAQ:ZZZZ']) {
       const p = page();
       await assert.rejects(() => create({ price: 1, symbol, _deps: p._deps }), /symbol/i, symbol);
       assert.equal(p.posts.length, 0);
     }
+  });
+
+  it('matches the search result by prefix, else source_id, and by nothing else', async () => {
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async () => ({ ok: true, json: async () => ({ symbols: [
+      { symbol: 'AAPL', prefix: 'BCBA', exchange: 'BYMA', source_id: 'BYMA' },
+      { symbol: 'AAPL', exchange: 'NASDAQ', source_id: 'NASDAQ' },
+    ] }) });
+    try {
+      for (const symbol of ['BCBA:AAPL', 'NASDAQ:AAPL']) {
+        const p = page();
+        delete p._deps.symbolSearch;
+        assert.equal((await create({ price: 1, symbol, _deps: p._deps })).symbol, symbol);
+      }
+      const p = page();
+      delete p._deps.symbolSearch;
+      await assert.rejects(() => create({ price: 1, symbol: 'BYMA:AAPL', _deps: p._deps }), /not found/);
+      assert.equal(p.posts.length, 0);
+    } finally { globalThis.fetch = realFetch; }
+  });
+
+  it('defaults to crossing only when no condition is given', async () => {
+    const p = page();
+    assert.equal((await create({ price: 8, _deps: p._deps })).condition, 'cross');
+    for (const condition of ['', '  ', null]) {
+      await assert.rejects(() => create({ price: 8, condition, _deps: p._deps }), /Unknown condition/);
+    }
+    assert.equal(p.posts.length, 1);
   });
 
   it('refuses unknown conditions and prices that are not above 0', async () => {
@@ -100,8 +132,28 @@ describe('alert list', () => {
       assert.deepEqual([out.alert_count, out.alerts], [0, []]);
       assert.equal(filterAlerts(out, { summary: true }), out);
     }
-    const out = await list({ _deps: { evaluateAsync: async () => undefined } });
-    assert.equal(out.success, false);
+    for (const opts of [
+      { status: 503 }, { status: 503, listResponse: { s: 'ok', r: [] } }, { fetchError: '' },
+      { listResponse: { s: 'ok', r: {} } },
+      ...[{}, null, { alert_id: 0 }, { alert_id: '2' }].map((row) => ({ listResponse: { s: 'ok', r: [RAW[0], row] } })),
+    ]) {
+      const out = await list({ _deps: page(opts)._deps });
+      assert.equal(out.success, false, JSON.stringify(opts));
+      assert.ok(out.error);
+      assert.deepEqual(out.alerts, []);
+    }
+    for (const answer of [undefined, { alerts: [], error: '' }]) {
+      const out = await list({ _deps: { evaluateAsync: async () => answer } });
+      assert.equal(out.success, false);
+      assert.ok(out.error);
+    }
+  });
+
+  it('accepts an empty list and rows that have an id but no symbol', async () => {
+    const empty = await list({ _deps: page({ listResponse: { s: 'ok', r: [] } })._deps });
+    assert.deepEqual([empty.success, empty.alert_count], [true, 0]);
+    const out = await list({ _deps: page({ listResponse: { s: 'ok', r: [{ alert_id: 5 }] } })._deps });
+    assert.deepEqual([out.success, out.alerts[0].alert_id], [true, 5]);
   });
 
   it('filters and summarizes, keeping the unfiltered total', async () => {
@@ -121,30 +173,62 @@ describe('alert list', () => {
 });
 
 describe('alert delete', () => {
-  it('delete_all with the right count deletes exactly the listed alerts', async () => {
-    const p = page();
-    const out = await deleteAlerts({ delete_all: true, expected_count: 3, alert_id: 99, _deps: p._deps });
-    assert.equal(out.success, true);
-    assert.deepEqual(p.posts[0].body.payload.alert_ids, [1, 2, 3]);
+  it('deletes exactly the named ids, once each, without listing', async () => {
+    const p = page({ fetchError: 'offline' });
+    const out = await deleteAlerts({ alert_ids: [7, 8, 7], alert_id: 8, _deps: p._deps });
+    assert.deepEqual([out.success, out.deleted_count], [true, 2]);
+    assert.deepEqual(p.posts[0].body.payload.alert_ids, [7, 8]);
   });
 
-  it('delete_all deletes nothing without the right count or a readable list', async () => {
-    for (const [opts, expected_count, error] of [
-      [{}, undefined, /3 alerts now/], [{}, 2, /3 alerts now/], [{}, 4, /3 alerts now/], [{ fetchError: 'offline' }, 3, /offline/],
-    ]) {
-      const p = page(opts);
-      const out = await deleteAlerts({ delete_all: true, expected_count, _deps: p._deps });
+  it('refuses delete_all, with or without ids', async () => {
+    for (const args of [{ delete_all: true }, { delete_all: true, alert_id: 1 }, { delete_all: true, alert_ids: [1] }, { delete_all: 'false', alert_id: 1 }]) {
+      const p = page();
+      const out = await deleteAlerts({ ...args, _deps: p._deps });
       assert.equal(out.success, false);
-      assert.match(out.error, error);
+      assert.match(out.error, /by id/);
       assert.equal(p.posts.length, 0);
     }
   });
 
-  it('delete by id needs no count and does not list', async () => {
-    const p = page({ fetchError: 'offline' });
-    const out = await deleteAlerts({ alert_id: 7, _deps: p._deps });
-    assert.equal(out.success, true);
-    assert.deepEqual(p.posts[0].body.payload.alert_ids, [7]);
+  it('refuses the whole batch if any id is not a positive integer', async () => {
+    for (const args of [{}, { alert_ids: [] }, { alert_ids: 1 }, { alert_id: null },
+      ...[0, -1, 1.5, '2', NaN, null, true, [2]].map((bad) => ({ alert_ids: [1, bad] }))]) {
+      const p = page();
+      const out = await deleteAlerts({ ...args, _deps: p._deps });
+      assert.equal(out.success, false, JSON.stringify(args));
+      assert.equal(p.posts.length, 0);
+    }
+  });
+
+  it('MCP accepts only real ids', () => {
+    let shape;
+    registerAlertTools({ tool: (name, _description, params) => { if (name === 'alert_delete') shape = params; } });
+    const schema = z.object(shape);
+    assert.deepEqual(schema.parse({ alert_ids: [1, 2] }).alert_ids, [1, 2]);
+    assert.equal(schema.parse({ alert_id: '3' }).alert_id, 3);
+    for (const args of [{ alert_ids: ['1'] }, { alert_ids: '1' }, { alert_ids: 1 }, { alert_ids: [[1]] }, { alert_ids: [0] },
+      { alert_ids: [1.5] }, { alert_id: true }, { alert_id: [3] }, { alert_id: '' }, { alert_id: null }]) {
+      assert.equal(schema.safeParse(args).success, false, JSON.stringify(args));
+    }
+  });
+
+  it('CLI takes one id or a comma-separated list, and refuses --all', async () => {
+    const fake = await startFakeCdp({ respond: (js) => (js.includes('delete_alerts') ? { ok: true } : undefined) });
+    const run = async (...args) => {
+      const { stdout } = await promisify(execFile)(process.execPath, [CLI, 'alert', 'delete', ...args],
+        { env: { ...process.env, TV_CDP_HOST: '127.0.0.1', TV_CDP_PORT: String(fake.port) }, timeout: 15000 });
+      return JSON.parse(stdout);
+    };
+    const posted = () => fake.log.filter((e) => e.kind === 'evaluate' && e.expression.includes('delete_alerts'));
+    try {
+      for (const args of [['--all'], ['--all', '--id', '1'], ['--all=false', '--id', '1'], ['--id', '1,x'], ['--id', '1,,2'], ['--id']]) {
+        assert.equal((await run(...args)).success, false, args.join(' '));
+      }
+      assert.equal(posted().length, 0);
+      assert.deepEqual(await run('--id', '2'), { success: true, source: 'internal_api', deleted_count: 1, alert_ids: [2] });
+      assert.deepEqual((await run('--id', '3,4,3')).alert_ids, [3, 4]);
+      assert.match(posted()[1].expression, /alert_ids: \[3,4\]/);
+    } finally { await fake.close(); }
   });
 });
 

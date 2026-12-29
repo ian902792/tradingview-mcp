@@ -19,7 +19,7 @@ register('alert', {
       },
       handler: (opts) => core.create({
         price: Number(opts.price),
-        condition: opts.condition || 'crossing',
+        condition: opts.condition,
         message: opts.message,
         expiration_days: opts.days ? Number(opts.days) : undefined,
         symbol: opts.symbol,
@@ -28,14 +28,15 @@ register('alert', {
     ['delete', {
       description: 'Delete alerts',
       options: {
-        all: { type: 'boolean', description: 'Delete all alerts' },
-        expect: { type: 'string', description: 'With --all: how many alerts you expect to delete' },
-        id: { type: 'string', description: 'Alert id to delete (from alert list)' },
+        all: { type: 'boolean', description: 'Not supported: refused, nothing is deleted' },
+        id: { type: 'string', description: 'Alert id(s) to delete, comma-separated (from alert list)' },
       },
+      // Anything that is not a plain number is passed on as is, so core rejects the whole batch.
       handler: (opts) => core.deleteAlerts({
         delete_all: opts.all,
-        expected_count: typeof opts.expect === 'string' && /^\d+$/.test(opts.expect) ? Number(opts.expect) : undefined,
-        alert_id: opts.id ? Number(opts.id) : undefined,
+        alert_ids: opts.id
+          ? String(opts.id).split(',').map((s) => (/^\s*\d+\s*$/.test(s) ? Number(s) : s))
+          : undefined,
       }),
     }],
   ]),

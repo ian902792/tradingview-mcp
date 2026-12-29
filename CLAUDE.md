@@ -75,7 +75,7 @@ Use `study_filter` parameter to target a specific indicator by name substring (e
 ### "Manage alerts"
 - `alert_create` → set price alert (condition: "crossing", "greater_than", "less_than"); pass `symbol` (`EXCHANGE:SYMBOL`) to leave the chart alone
 - `alert_list` → view alerts; the full list is large, so use `summary` or `symbol` / `active_only` / `message_contains`
-- `alert_delete` → remove alerts by id; `delete_all` also needs `expected_count`
+- `alert_delete` → remove alerts by `alert_id` / `alert_ids`; there is no delete-all
 
 ### "Navigate the UI"
 - `ui_open_panel` → open/close pine-editor, strategy-tester, watchlist, alerts, trading

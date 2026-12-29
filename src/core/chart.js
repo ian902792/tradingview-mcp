@@ -274,7 +274,7 @@ export async function symbolInfo({ _deps } = {}) {
   return { success: true, ...result };
 }
 
-// `withIds` adds each result's exchange ids (for alerts.js); `tv search` output stays as it was.
+// `withIds` adds each result's exchange id, as used in EXCHANGE:SYMBOL (for alerts.js); `tv search` output stays as it was.
 export async function symbolSearch({ query, type, withIds }) {
   // Use TradingView's public symbol search REST API (works without auth)
   const params = new URLSearchParams({
@@ -299,7 +299,7 @@ export async function symbolSearch({ query, type, withIds }) {
     exchange: r.exchange || r.prefix || '',
     type: r.type || '',
     full_name: r.exchange ? `${r.exchange}:${strip(r.symbol)}` : strip(r.symbol),
-    ...(withIds && { exchange_ids: [r.prefix, r.source_id, r.exchange].filter(Boolean) }),
+    ...(withIds && { exchange_id: r.prefix || r.source_id }),
   }));
 
   return { success: true, query, source: 'rest_api', results, count: results.length };

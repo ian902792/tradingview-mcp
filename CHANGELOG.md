@@ -9,11 +9,12 @@ This fork tracks [tradesdontlie/tradingview-mcp](https://github.com/tradesdontli
 - `alert_create` takes an optional `symbol` (`EXCHANGE:SYMBOL`; CLI `--symbol`). The chart is
   neither read nor changed, and TradingView's symbol search must return that exact symbol.
 - **Changed:** `alert_list` / `tv alert list` report a failed read as `success: false` with `error`
-  (it used to be `success: true` with an empty list). The CLI still exits 0.
-- **Changed:** deleting all alerts needs the current count (`delete_all` + `expected_count`,
-  CLI `--all --expect N`). Without it, with another number, or if the list cannot be read, nothing
-  is deleted. Deleting by id is unchanged.
-- **Changed:** an unknown condition or a price that is not above 0 is an error (it used to become
+  (it used to be `success: true` with an empty list), including a non-2xx response or an alert
+  without a valid id. The CLI still exits 0.
+- **Changed:** there is no delete-all any more. `alert_delete` takes `alert_id` or the new
+  `alert_ids`, `tv alert delete --id` takes a comma-separated list, and `delete_all` / `--all` is
+  refused. An id that is not a positive integer refuses the whole batch.
+- **Changed:** an empty or unknown condition or a price that is not above 0 is an error (it used to become
   `crossing` / price 0).
 - `alert_list` takes optional `symbol`, `active_only`, `message_contains` and `summary`; without
   them it returns every alert as before.

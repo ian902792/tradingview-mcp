@@ -209,7 +209,7 @@ tv stream quote | jq '.close'      # monitor price changes
 tv alert create --symbol NASDAQ:AAPL --price 190 --condition crossing   # chart untouched
 tv alert list
 tv alert delete --id <id>
-tv alert delete --all --expect <number of alerts now>                   # any other number deletes nothing
+tv alert delete --id <id>,<id>,<id>                                    # several at once; there is no delete-all
 ```
 
 ### All Commands
@@ -357,7 +357,7 @@ Read `line.new()`, `label.new()`, `table.new()`, `box.new()` output from any vis
 |------|-------------|
 | `draw_shape` | Draw horizontal_line, trend_line, rectangle, text |
 | `draw_list` / `draw_remove_one` / `draw_clear` | Manage drawings |
-| `alert_create` / `alert_list` / `alert_delete` | Manage price alerts. `alert_create` takes `symbol` without touching the chart; `alert_list` filters (`symbol`, `active_only`, `message_contains`, `summary`); deleting all needs `expected_count` |
+| `alert_create` / `alert_list` / `alert_delete` | Manage price alerts. `alert_create` takes `symbol` without touching the chart; `alert_list` filters (`symbol`, `active_only`, `message_contains`, `summary`); `alert_delete` takes `alert_id` or `alert_ids` (there is no delete-all) |
 | `capture_screenshot` | Screenshot (regions: full, chart, strategy_tester) |
 | `batch_run` | Run action across multiple symbols/timeframes |
 | `watchlist_get` / `watchlist_add` | Read/modify watchlist |
