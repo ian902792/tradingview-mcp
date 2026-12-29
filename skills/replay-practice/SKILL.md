@@ -31,6 +31,8 @@ A single question `{"symbol","date","pivot","stop","close"}` also works, with `f
 
 A fill is reported at the start of the next `replay_drill_next`, before anything moves; `bars_late` says how many 15m bars had gone by. Only one drill command runs at a time; a second one fails at once.
 
+**Known limits:** during the few seconds `replay_drill_start` is running, do not place practice orders (a new one can be erased by the reset warning it confirms) and do not edit the protected-layouts list (an action already waiting to be sent still uses the old list).
+
 **Keeping requests low:** quiet days are merged into one jump, actions that reach TradingView are at least 0.5 s apart (fixed), nothing runs unless the user asks, one question at a time, and a failure stops and is reported: do not loop or retry on your own, and do not batch questions.
 
 CLI: `tv replay drill-start --file questions.json --id Q01`, `drill-next --decision hold --reason "..."`, `drill-finish`.

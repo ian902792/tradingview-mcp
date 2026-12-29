@@ -50,6 +50,17 @@ const SESSION_JS = `(function(){ ${UNWRAP} var r = ${API}._replayApi;
     symbols: [symbol(0), symbol(1)], started: !!(r && f(r.isReplayStarted())) };
 })()`;
 
+// Marks the page as showing this attempt's replay, until replay stops: a later replay of the same
+// symbol is another account. One subscription at a time.
+const watchReplayJs = (attempt) => `(function(){ var w = ${API}._replayApi.isReplayStarted();
+  if (window.__drillUnwatch) window.__drillUnwatch();
+  var on = function(v) { if (v) return; window.__drillAttempt = null; window.__drillUnwatch(); };
+  window.__drillUnwatch = function(){ w.unsubscribe(on); window.__drillUnwatch = null; };
+  w.subscribe(on);
+  window.__drillAttempt = ${JSON.stringify(attempt)};
+  return true;
+})()`;
+
 // The replay account, read together with the session it belongs to.
 const ACCOUNT_JS = `(function(){ ${UNWRAP}
   var r = ${API}._replayApi;
@@ -141,7 +152,7 @@ function elsewhere(state, session) {
     && session.symbols.every(x => x && bare(x) === bare(state.symbol));
   return same ? null : 'other';
 }
-const OTHER = 'This tab is not showing the replay this question was started in (another tab, symbol or layout, or the page was reloaded).';
+const OTHER = 'This tab is not showing the replay this question was started in (another tab, symbol or layout, replay was closed and reopened, or the page was reloaded).';
 // A reset account no longer holds fills that were seen earlier.
 const wasReset = (state, report) => state.seen.some(k => k.startsWith('o:') && !report.filledOrders.some(o => `o:${o.id}` === k));
 
@@ -153,20 +164,20 @@ async function locked(d, work) {
   await mkdir(d.dir, { recursive: true });
   const numbers = async () => (await readdir(d.dir)).map(n => Number(n.match(/^lock\.(\d+)$/)?.[1])).filter(Boolean);
   const path = n => join(d.dir, `lock.${n}`);
-  const busy = () => new Error(`Another replay drill command is running (${d.dir}). Nothing was done; run this again when it has finished.`);
+  const busy = n => new Error(`Another replay drill command is running. Nothing was done; run this again when it has finished. Lock file: ${path(n)} (if you are sure no other drill command is running, delete it by hand).`);
   const top = Math.max(0, ...await numbers());
   if (top) {
     let owner;
-    try { owner = JSON.parse(await readFile(path(top), 'utf8')); } catch { throw busy(); }
-    if (!owner.released && alive(owner.pid)) throw busy();
+    try { owner = JSON.parse(await readFile(path(top), 'utf8')); } catch { throw busy(top); }
+    if (!owner.released && alive(owner.pid)) throw busy(top);
   }
   const mine = path(top + 1), tmp = join(d.dir, `lock-tmp.${process.pid}.${Math.random().toString(36).slice(2)}`);
   await writeFile(tmp, JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }));
   try { await link(tmp, mine); }
-  catch (e) { if (e.code === 'EEXIST') throw busy(); throw e; }
+  catch (e) { if (e.code === 'EEXIST') throw busy(top + 1); throw e; }
   finally { await unlink(tmp); }
   const all = await numbers();
-  if (Math.max(...all) > top + 1) { await unlink(mine); throw busy(); }
+  if (Math.max(...all) > top + 1) { await unlink(mine); throw busy(Math.max(...all)); }
   await Promise.all(all.filter(n => n <= top).map(n => unlink(path(n)).catch(() => {})));
   try { return await work(); }
   finally {
@@ -683,7 +694,7 @@ async function runStart(d, { log_path, rerun, ...input }) {
   state.last_bar = barObj(snap.m15.at(-1));
   if (snap.daily.length < 50) state.warnings.push(`ema50_insufficient: only ${snap.daily.length} daily bars loaded.`);
   else if (snap.daily.length < 150) state.warnings.push(`ema50 is approximate: only ${snap.daily.length} daily bars loaded.`);
-  await d.run(`(window.__drillAttempt = ${JSON.stringify(state.attempt_id)}, true)`);
+  await d.run(watchReplayJs(state.attempt_id));
   const { report } = await d.run(ACCOUNT_JS);
   state.report = report;
   newFills(state, report);

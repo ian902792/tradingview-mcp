@@ -33,7 +33,8 @@ function makePage({ ranges = {}, broker = null, layout = DRILL_LAYOUT_ID } = {})
     }
   }
   const p = {
-    cursor: -1, calls: [], sent: [], clock: () => 0, started: false, autoplay: false, subs: [], jumps: [], stuck: 0, onJump: null,
+    cursor: -1, calls: [], sent: [], clock: () => 0, startSubs: [], on: false,
+    get started() { return this.on; }, set started(v) { this.on = v; for (const f of [...this.startSubs]) f(v); }, autoplay: false, subs: [], jumps: [], stuck: 0, onJump: null,
     report: { position: { qty: 0, price: null }, activeOrders: [], filledOrders: [], trades: [], performance: { all: {} } },
     symbols: ['X:OLD', 'X:OLD'], resolutions: ['1D', '15'], layout, broker,
   };
@@ -58,7 +59,7 @@ function makePage({ ranges = {}, broker = null, layout = DRILL_LAYOUT_ID } = {})
   const watched = get => ({ value: get, subscribe: f => p.subs.push(f), unsubscribe: f => { p.subs = p.subs.filter(x => x !== f); } });
   const replay = {
     isReplayAvailable: () => true, showReplayToolbar() {},
-    isReplayStarted: () => p.started, currentDate: () => (p.started ? m15[p.cursor].v[0] : null),
+    isReplayStarted: () => ({ value: () => p.started, subscribe: f => p.startSubs.push(f), unsubscribe: f => { p.startSubs = p.startSubs.filter(x => x !== f); } }), currentDate: () => (p.started ? m15[p.cursor].v[0] : null),
     isAutoplayStarted: () => watched(() => p.autoplay), toggleAutoplay: () => { p.autoplay = !p.autoplay; },
     async selectDate() { p.sent.push(p.clock()); p.started = true; p.cursor = 2 * PER_DAY - 1; },
     async doJump(n) {
@@ -347,6 +348,24 @@ describe('review: finish only saves this replay', () => {
     assert.equal(records()[0].account_complete, false);
   });
 
+  it('refuses a replay that was closed and reopened on the same symbol', async () => {
+    const t = await started();
+    t.page.started = false;
+    t.page.started = true;
+    t.page.report = { ...t.page.report, trades: [{ e: { p: 321.12, tm: 0, tp: 'le' }, q: 1, x: { c: '' } }] };
+    await assert.rejects(() => finish({ _deps: t._deps }), /not showing the replay/);
+    await assert.rejects(() => t.next(), /not showing the replay/);
+    assert.equal(records().length, 0);
+    assert.equal(t.page.startSubs.length, 0);
+  });
+
+  it('keeps a single replay subscription across questions', async () => {
+    const t = await started();
+    await finish({ _deps: t._deps });
+    await t.begin({ rerun: true });
+    assert.equal(t.page.startSubs.length, 1);
+  });
+
   it('records unfilled orders, and blocks the next question while an unrecorded order is open', async () => {
     const t = await started();
     t.page.report.activeOrders = [order('s1', { b: false, st: 95 })];
@@ -378,7 +397,7 @@ describe('review: one command at a time', () => {
     const t = await setup();
     const two = await Promise.allSettled([t.begin(), t.begin()]);
     assert.deepEqual(two.map(r => r.status).sort(), ['fulfilled', 'rejected']);
-    assert.match(two.find(r => r.reason).reason.message, /Another replay drill command/);
+    assert.match(two.find(r => r.reason).reason.message, /Another replay drill command.*Lock file: .*lock\.\d+.*delete it/);
     const lock = join(dir, 'drill', 'lock.50');
     writeFileSync(lock, JSON.stringify({ pid: process.ppid }));
     await assert.rejects(() => t.next(), /Another replay drill command/);
