@@ -15,7 +15,7 @@ import { registerUiTools } from './tools/ui.js';
 import { registerPaneTools } from './tools/pane.js';
 import { registerTabTools } from './tools/tab.js';
 import { registerMorningTools } from './tools/morning.js';
-import { followActiveTab, assertActiveTabIdentified, withTimeout, CDP_HOST, CDP_PORT, evaluate, evaluateAsync, getTargetInfo, pinTarget, unpinTarget } from './connection.js';
+import { followActiveTab, assertActiveTabIdentified, withTimeout, CDP_HOST, CDP_PORT, assertCdpAllowed, evaluate, evaluateAsync, getTargetInfo, pinTarget, unpinTarget } from './connection.js';
 import CDP from 'chrome-remote-interface';
 import { z } from 'zod';
 import { booleanParam } from './tools/_schema.js';
@@ -86,13 +86,14 @@ CONTEXT MANAGEMENT:
 // Layout guard (docs/LAYOUT_SAFETY.md). Target-bound tools attach to the exact tab they are given;
 // every CDP call is bounded like the rest of the server's (see connection.js).
 const connect = async (target) => {
+  assertCdpAllowed();
   const client = await withTimeout(CDP({ host: CDP_HOST, port: CDP_PORT, target }), 5000, 'CDP attach');
   return {
     close: () => client.close(),
     Runtime: { evaluate: (params) => withTimeout(client.Runtime.evaluate(params), 60000, 'Guarded evaluate') },
   };
 };
-const listTargets = () => CDP.List({ host: CDP_HOST, port: CDP_PORT });
+const listTargets = async () => assertCdpAllowed() ?? CDP.List({ host: CDP_HOST, port: CDP_PORT });
 // Annotations (read-only / destructive hints) for every tool, from the guard's classes.
 annotateRegistrations(server);
 registerPineDevelopment(server, { z, connect, listTargets, bool: booleanParam });

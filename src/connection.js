@@ -9,6 +9,16 @@ export const CDP_HOST = process.env.TV_CDP_HOST || process.env.CDP_HOST || '127.
 export const CDP_PORT = Number(process.env.TV_CDP_PORT || process.env.CDP_PORT) || 9222;
 // 3 retries, not 5: every attempt is now individually bounded (see timeouts
 // below), and callers should get a clear failure in seconds, not ~a minute.
+// Under `node --test` (NODE_TEST_CONTEXT is inherited by child processes) no CDP connection is
+// made unless TV_ALLOW_LIVE_TEST=1: a test once reached the real TradingView and deleted alerts.
+// The one exception is a local fake server: loopback host and a port other than 9222/9223,
+// which therefore must have been set explicitly (9222 is the default).
+export function assertCdpAllowed(port = CDP_PORT, host = CDP_HOST, env = process.env) {
+  if (!env.NODE_TEST_CONTEXT || env.TV_ALLOW_LIVE_TEST === '1') return;
+  if (['127.0.0.1', 'localhost', '::1'].includes(host) && Number(port) !== 9222 && Number(port) !== 9223) return;
+  throw new Error(`CDP connection to ${host}:${port} refused: running under node --test without TV_ALLOW_LIVE_TEST=1, `
+    + 'so tests cannot touch a real TradingView.');
+}
 const MAX_RETRIES = 3;
 const BASE_DELAY = 500;
 
@@ -161,6 +171,7 @@ async function evalOn(c, expression, label) {
 
 /** Active tab in TradingView Desktop's tab bar, or null (no tab bar / not Desktop). */
 export async function getActiveShellTab() {
+  assertCdpAllowed();
   if (shell) {
     try { return await evalOn(shell, ACTIVE_TAB_JS, 'Shell probe'); }
     catch { try { await shell.close(); } catch {} shell = null; }
@@ -260,6 +271,7 @@ export async function followActiveTab() {
 }
 
 export async function connect(targetId = null) {
+  assertCdpAllowed();
   if (pinned && targetId !== pinned) {
     throw new Error(`TARGET_PINNED: only the checked tab ${pinned} may be used while a chart-bound tool runs; nothing was done.`);
   }
@@ -343,6 +355,7 @@ export async function reconnectTo(targetId) {
 }
 
 async function findChartTargets() {
+  assertCdpAllowed();
   const resp = await fetch(`http://${CDP_HOST}:${CDP_PORT}/json/list`,
     { signal: AbortSignal.timeout(HTTP_TIMEOUT) });
   const targets = await resp.json();
@@ -358,6 +371,7 @@ async function findChartTargets() {
 }
 
 async function findTargetById(id) {
+  assertCdpAllowed();
   const resp = await fetch(`http://${CDP_HOST}:${CDP_PORT}/json/list`,
     { signal: AbortSignal.timeout(HTTP_TIMEOUT) });
   const targets = await resp.json();

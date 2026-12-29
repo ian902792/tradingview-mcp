@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 // Push scripts/current.pine → TradingView editor, then compile
 import CDP from 'chrome-remote-interface';
+import { assertCdpAllowed } from '../src/connection.js';
 import { readFileSync } from 'fs';
 
 const CDP_PORT = Number(process.env.TV_CDP_PORT || process.env.CDP_PORT) || 9222;
+assertCdpAllowed(CDP_PORT, 'localhost');
 
 const srcPath = new URL('../scripts/current.pine', import.meta.url).pathname.replace(/^\/([A-Z]:)/, '$1');
 const src = readFileSync(srcPath, 'utf-8');

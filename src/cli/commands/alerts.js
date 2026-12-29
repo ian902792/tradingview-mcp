@@ -15,21 +15,36 @@ register('alert', {
         condition: { type: 'string', short: 'c', description: 'Condition: crossing, greater_than, less_than' },
         message: { type: 'string', short: 'm', description: 'Alert message' },
         days: { type: 'string', short: 'd', description: 'Expire after N days (default 30)' },
+        symbol: { type: 'string', short: 's', description: 'EXCHANGE:SYMBOL (default: the chart symbol)' },
       },
       handler: (opts) => core.create({
         price: Number(opts.price),
-        condition: opts.condition || 'crossing',
+        condition: opts.condition,
         message: opts.message,
         expiration_days: opts.days ? Number(opts.days) : undefined,
+        symbol: opts.symbol,
       }),
     }],
     ['delete', {
       description: 'Delete alerts',
       options: {
-        all: { type: 'boolean', description: 'Delete all alerts' },
-        id: { type: 'string', description: 'Alert id to delete (from alert list)' },
+        id: { type: 'string', description: 'Alert id(s) to delete, comma-separated (from alert list)' },
       },
-      handler: (opts) => core.deleteAlerts({ delete_all: opts.all, alert_id: opts.id ? Number(opts.id) : undefined }),
+      handler: (opts) => {
+        // The router's lenient parse lets a repeated or swallowed flag hide `--all` or a bad id, so
+        // check the raw arguments: nothing, `--id <value>` or `--id=<value>`, and nothing else.
+        const raw = process.argv.slice(4); // after: node tv alert delete
+        const ok = !raw.length || (raw.length === 1 && raw[0].startsWith('--id=')) || (raw.length === 2 && raw[0] === '--id');
+        if (!ok) {
+          return { success: false, source: 'internal_api', error: 'Use only --id <id>[,<id>...], once. There is no --all: list the alerts, then delete them by id. Nothing was deleted.' };
+        }
+        // Anything that is not a plain number is passed on as is, so core rejects the whole batch.
+        return core.deleteAlerts({
+          alert_ids: opts.id
+            ? String(opts.id).split(',').map((s) => (/^\s*\d+\s*$/.test(s) ? Number(s) : s))
+            : undefined,
+        });
+      },
     }],
   ]),
 });

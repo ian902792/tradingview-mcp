@@ -192,7 +192,7 @@ export function isBlankTemplate(source, templates, titles) {
   const tidy = String(source).replace(/\r\n?/g, '\n').split('\n')
     .filter(l => !/^\/\/ This Pine Script.* Mozilla Public License/.test(l) && !/^\/\/ © \S+\s*$/.test(l))
     .map(l => l.replace(/\s+$/, '')).join('\n')
-    .replace(/'/g, '"').replace(/^\n+|\n+$/g, '')
+    .replace(/[']/g, '"').replace(/^\n+|\n+$/g, '')
     .replace(/^(indicator|strategy)\("([^"\n]*)"/m, (all, kind, title) => (titles.includes(title) ? kind + '("TITLE"' : all));
   return templates.includes(tidy);
 }
