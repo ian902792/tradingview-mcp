@@ -4,6 +4,20 @@
  * They throw on error (callers catch and format).
  */
 import { evaluate, evaluateAsync, getClient } from '../connection.js';
+import { LABELS, words, exactSource, containsSource, menuSource, UNTITLED_SOURCE, DEFAULT_SCRIPT_TITLES } from './labels.js';
+
+// Is an element really on screen? A closed Pine editor leaves copies behind with no box, or a
+// zero-sized one. (The real editor lives in #overlap-manager-root, so position says nothing.)
+export const ON_SCREEN_JS = `function(e) {
+  if (!e) return false;
+  var r = e.getBoundingClientRect();
+  return r.width > 0 && r.height > 0;
+}`;
+
+// First on-screen match of a selector, or null.
+const ON_SCREEN_QUERY_JS = `function(selector) {
+  return Array.prototype.slice.call(document.querySelectorAll(selector)).find(${ON_SCREEN_JS}) || null;
+}`;
 
 // ── Monaco finder (injected into TV page) ──
 export const FIND_MONACO = `
@@ -14,8 +28,9 @@ export const FIND_MONACO = `
     // (visible first) for the monacoEnv context, then pick the editor that is
     // actually on screen: reads and writes on a hidden editor silently miss the
     // one the user sees (#433). Seen on TradingView Desktop 3.4.1.
+    var onScreen = ${ON_SCREEN_JS};
     var cs = Array.prototype.slice.call(document.querySelectorAll('.monaco-editor.pine-editor-monaco'));
-    cs.sort(function(a, b) { return (b.offsetParent !== null) - (a.offsetParent !== null); });
+    cs.sort(function(a, b) { return onScreen(b) - onScreen(a); });
     for (var c = 0; c < cs.length; c++) {
       var el = cs[c], fiberKey = null;
       for (var i = 0; i < 20 && el; i++) {
@@ -33,9 +48,9 @@ export const FIND_MONACO = `
           var chosen = null;
           for (var e = 0; e < editors.length; e++) {
             var dom = editors[e].getDomNode && editors[e].getDomNode();
-            if (dom && dom.offsetParent !== null) { chosen = editors[e]; break; }
+            if (onScreen(dom)) { chosen = editors[e]; break; }
           }
-          return { editor: chosen || editors[editors.length - 1], env: env };
+          return { editor: chosen || editors[editors.length - 1], env: env, onScreen: !!chosen };
         }
         current = current.return;
       }
@@ -44,41 +59,43 @@ export const FIND_MONACO = `
   })()
 `;
 
-// The Pine Editor's add/update-to-chart control is an ICON-ONLY button on
-// TradingView Desktop 3.4.x: no text, and no title until a script has been
-// added once (then it gains title="Update on chart"). Matching on text alone
-// silently falls through to the Save button, which reports success while
-// never putting the study on the chart. Identify it by title, then by its
-// SVG path, before falling back to text. Never falls back to the editor's Save
-// button: that saved whatever script happened to be open (#518).
+// The add-to-chart / update-on-chart button. It has one data-qa-id for both states and is searched
+// for inside the Pine editor only. Older builds without it: the icon (SVG path) or the exact title
+// or text, still inside the editor. Never the Save button: that saved whatever script was open (#518).
 const RUN_BUTTON_SVG_PREFIX = 'm10.82 6.82';
 
-const FIND_RUN_BUTTON = `
+const runButtonJS = (enabledOnly) => `
   (function findRunButton() {
-    var btns = document.querySelectorAll('button');
-    var byTitle = null, byText = null, byPath = null;
-    for (var i = 0; i < btns.length; i++) {
-      var b = btns[i];
-      var r = b.getBoundingClientRect();
-      if (r.width <= 0 || r.height <= 0) continue;
-      var text = (b.textContent || '').trim();
-      if (/save and add to chart/i.test(text)) return { el: b, how: 'Save and add to chart' };
-      var attr = (b.getAttribute('title') || '') + ' ' + (b.getAttribute('aria-label') || '');
-      if (!byTitle && /(add to chart|update on chart)/i.test(attr)) byTitle = b;
-      if (!byText && /^(Add to chart|Update on chart)/i.test(text)) byText = b;
-      if (!byPath) {
-        var pathEl = b.querySelector('svg path');
-        var d = pathEl ? (pathEl.getAttribute('d') || '') : '';
-        if (d.indexOf('${RUN_BUTTON_SVG_PREFIX}') === 0) byPath = b;
-      }
-    }
-    if (byTitle) return { el: byTitle, how: (byTitle.getAttribute('title') || 'Add to chart').trim() };
-    if (byText)  return { el: byText,  how: byText.textContent.trim() };
-    if (byPath)  return { el: byPath,  how: 'Add to chart (icon)' };
-    return null;
+    var onScreen = ${ON_SCREEN_JS};
+    var find = ${ON_SCREEN_QUERY_JS};
+    var box = find('[data-name="pine-dialog"]') || find('[class*="layout__area--bottom"]');
+    if (!box) return null;
+    var usable = function(b) { return onScreen(b) && !(${enabledOnly} && b.disabled); };
+    var how = function(b) { return (b.getAttribute('title') || ${JSON.stringify(LABELS.addToChart.en[0])}).trim(); };
+    var hit = Array.prototype.slice.call(box.querySelectorAll('[data-qa-id="add-script-to-chart"]')).find(usable);
+    if (hit) return { el: hit, how: how(hit) };
+    var exact = new RegExp(${JSON.stringify(exactSource('addToChart', 'updateOnChart'))}, 'i');
+    hit = Array.prototype.slice.call(box.querySelectorAll('button')).find(function(b) {
+      if (!usable(b)) return false;
+      var path = b.querySelector('svg path');
+      return exact.test(b.getAttribute('title') || '') || exact.test(b.getAttribute('aria-label') || '') ||
+        exact.test((b.textContent || '').trim()) ||
+        !!(path && (path.getAttribute('d') || '').indexOf('${RUN_BUTTON_SVG_PREFIX}') === 0);
+    });
+    return hit ? { el: hit, how: how(hit) } : null;
   })()
 `;
+// To click it must be enabled; selfcheck only asks whether it is there (a syntax error disables it).
+export const FIND_RUN_BUTTON = runButtonJS(true);
+export const FIND_RUN_BUTTON_PRESENT = runButtonJS(false);
 
+
+// Ready means a visible Monaco and a visible script title: the empty shell the old bottom bar
+// opens on current builds has Monaco but no title.
+export const EDITOR_READY_JS = `(function() {
+  var m = ${FIND_MONACO};
+  return !!(m && m.onScreen) && !!(${ON_SCREEN_QUERY_JS})('[data-qa-id="pine-script-title-button"]');
+})()`;
 
 // 'scripteditor' is the widget's registered name; activateScriptEditorTab()
 // silently no-ops while the widget is missing from the bar's enabled list
@@ -95,59 +112,58 @@ export const OPEN_EDITOR = `
     return true;
   })()
 `;
+// Opens the editor from the side toolbar. Some layouts have no Pine button there; it then sits in
+// the "Products" menu. Never clicks while the editor is on screen or loading (that would close it).
+// Returns 'open' | 'loading' | 'clicked' | 'no-button' | 'no-menu-entry'; a promise on the
+// Products path, so evaluate it with awaitPromise.
 export const CLICK_PINE_BUTTON = `
   (function() {
-    var btn = document.querySelector('[aria-label="Pine"]')
-      || document.querySelector('[data-name="pine-dialog-button"]');
-    var visible = [...document.querySelectorAll('.monaco-editor.pine-editor-monaco')].some(e => e.offsetParent !== null);
-    if (btn && !visible) btn.click();
+    var onScreen = ${ON_SCREEN_JS};
+    var find = ${ON_SCREEN_QUERY_JS};
+    if (${EDITOR_READY_JS}) return 'open';
+    if (find('[data-name="pine-dialog"]')) return 'loading';
+    var btn = find(${JSON.stringify(`[aria-label="${LABELS.pine.en[0]}"]`)}) || find('[data-name="pine-dialog-button"]');
+    if (btn) { btn.click(); return 'clicked'; }
+    var products = find(${JSON.stringify(words('products').map(w => `button[aria-label="${w}"]`).join(', '))});
+    if (!products) return 'no-button';
+    return (async function() {
+      var wasOpen = String(products.className).indexOf('isOpened') !== -1;
+      if (!wasOpen) products.click();
+      var want = new RegExp(${JSON.stringify(menuSource('pineEditor'))}, 'i');
+      for (var i = 0; i < 10; i++) {
+        var row = Array.prototype.slice.call(document.querySelectorAll('[data-qa-id="menu-inner"] [role="row"]'))
+          .find(function(e) { return onScreen(e) && want.test((e.textContent || '').trim()); });
+        if (row) { row.click(); return 'clicked'; }
+        await new Promise(function(r) { setTimeout(r, 100); });
+      }
+      if (!wasOpen) products.click(); // entry not found: close the menu we opened
+      return 'no-menu-entry';
+    })();
   })()
 `;
 
+const NO_ENTRY = {
+  'no-button': 'neither the Pine button nor the Products button was found in the side toolbar',
+  'no-menu-entry': 'there is no Pine button and the Products menu has no Pine Editor entry',
+};
+
 /**
- * Opens the Pine Editor panel and waits for Monaco to become available.
- * Returns true if editor is accessible, false on timeout.
+ * Opens the Pine Editor and waits until it is usable. Returns true, or throws saying what was
+ * missing. TradingView's bottom-bar API is used only when the toolbar offers no way in.
  */
 export async function ensurePineEditorOpen() {
-  const already = await evaluate(`
-    (function() {
-      var m = ${FIND_MONACO};
-      return m !== null;
-    })()
-  `);
-  if (already) return true;
+  if (await evaluate(EDITOR_READY_JS)) return true;
 
-  await evaluate(OPEN_EDITOR);
-  await evaluate(CLICK_PINE_BUTTON);
-
-  // Up to 30s: the first open after TradingView starts loads the editor
-  // component and Monaco, which can take well over 10s on 3.4.x.
-  let remounted = false;
-  for (let i = 0; i < 150; i++) {
-    await new Promise(r => setTimeout(r, 200));
-    const ready = await evaluate(`(function() { return ${FIND_MONACO} !== null; })()`);
-    if (ready) return true;
-    // Stale mount: Monaco DOM is present but its subtree carries no React
-    // fiber keys, so FIND_MONACO can never succeed against it. Hide the bar
-    // and reopen once to force a fresh React-attached mount.
-    if (!remounted && i >= 15) {
-      const zombie = await evaluate(`!!document.querySelector('.monaco-editor.pine-editor-monaco')`);
-      if (zombie) {
-        await evaluate(`
-          (function() {
-            var bwb = window.TradingView && window.TradingView.bottomWidgetBar;
-            if (bwb && typeof bwb.hide === 'function') bwb.hide();
-          })()
-        `);
-        await new Promise(r => setTimeout(r, 400));
-        await evaluate(OPEN_EDITOR);
-        // Consume the one-shot only on an actual remount attempt, so a
-        // slow first mount that turns out fiber-less can still be recovered.
-        remounted = true;
-      }
-    }
+  const way = await evaluateAsync(CLICK_PINE_BUTTON);
+  if (NO_ENTRY[way] && !await evaluate(OPEN_EDITOR)) {
+    throw new Error(`Could not open Pine Editor: ${NO_ENTRY[way]}, and TradingView's bottom bar is not available.`);
   }
-  return false;
+
+  for (let i = 0; i < 50; i++) {
+    await new Promise(r => setTimeout(r, 200));
+    if (await evaluate(EDITOR_READY_JS)) return true;
+  }
+  throw new Error(`Could not open Pine Editor: ${NO_ENTRY[way] ? `${NO_ENTRY[way]}; the bottom bar gave no usable editor` : 'no visible editor with a script title'} within 10 s.`);
 }
 
 // ── Editor state + safe UI helpers ──
@@ -160,7 +176,37 @@ export async function ensurePineEditorOpen() {
 
 const delay = (ms) => new Promise(r => setTimeout(r, ms));
 
-const EDITOR_STATE_JS = `
+// TradingView's three blank templates, without the licence and © lines, with TITLE for the default
+// titles. Only a script that is exactly one of these is not user work.
+const BLANK_TEMPLATES = [
+  '//@version=6\nindicator("TITLE")\nplot(close)',
+  '//@version=6\nstrategy("TITLE", overlay=true, fill_orders_on_standard_ohlc = true)\n\n' +
+    'longCondition = ta.crossover(ta.sma(close, 14), ta.sma(close, 28))\nif (longCondition)\n' +
+    '    strategy.entry("My Long Entry Id", strategy.long)\n\n' +
+    'shortCondition = ta.crossunder(ta.sma(close, 14), ta.sma(close, 28))\nif (shortCondition)\n' +
+    '    strategy.entry("My Short Entry Id", strategy.short)',
+  '//@version=6\n\n// @description TODO: add library description here\nlibrary("MyLibrary")\n\n' +
+    '// @function TODO: add function description here\n// @param x TODO: add parameter x description here\n' +
+    '// @returns TODO: add what function returns\nexport fun(float x) =>\n\t//TODO : add function body and return value here\n\tx',
+];
+
+/** Self-contained (also injected into the page): whole-source comparison with the blank templates. */
+export function isBlankTemplate(source, templates, titles) {
+  const tidy = String(source).replace(/\r\n?/g, '\n').split('\n')
+    .filter(l => !/^\/\/ This Pine Script.* Mozilla Public License/.test(l) && !/^\/\/ © \S+\s*$/.test(l))
+    .map(l => l.replace(/\s+$/, '')).join('\n')
+    .replace(/[']/g, '"').replace(/^\n+|\n+$/g, '');
+  // TITLE is filled in from the template's side, so a script really titled "TITLE" matches nothing.
+  return templates.some(t => {
+    const kind = t.match(/^(indicator|strategy)\("TITLE"/m)?.[1];
+    return kind ? titles[kind].some(title => tidy === t.replace('TITLE', () => title)) : tidy === t;
+  });
+}
+
+const IS_BLANK_JS = (sourceExpression) =>
+  `(${isBlankTemplate.toString()})(${sourceExpression}, ${JSON.stringify(BLANK_TEMPLATES)}, ${JSON.stringify({ indicator: words('myScript'), strategy: words('myStrategy') })})`;
+
+export const EDITOR_STATE_JS = `
   (function() {
     var m = ${FIND_MONACO};
     var title = document.querySelector('[data-qa-id="pine-script-title-button"]')?.textContent?.trim() || null;
@@ -172,7 +218,7 @@ const EDITOR_STATE_JS = `
     var all = document.querySelectorAll('button, [class*="button"]');
     for (var j = 0; j < all.length; j++) {
       var tip = all[j].getAttribute('data-tooltip') || all[j].getAttribute('title') || '';
-      if (/select script version/i.test(tip) && all[j].offsetParent !== null) { versionLabel = (all[j].textContent || '').trim(); break; }
+      if (new RegExp(${JSON.stringify(containsSource('selectVersion'))}, 'i').test(tip) && all[j].offsetParent !== null) { versionLabel = (all[j].textContent || '').trim(); break; }
     }
     var saveUnsaved = false;
     var btns = document.querySelectorAll('button');
@@ -180,19 +226,21 @@ const EDITOR_STATE_JS = `
       var c = String(btns[k].className || '');
       if (c.indexOf('saveButton') !== -1 && /unsaved/.test(c)) { saveUnsaved = true; break; }
     }
+    // While a save is in flight the button swaps its data-qa-id: not saved yet.
+    var savePending = !!document.querySelector('[data-qa-id="pine-script-save-pending-button"]');
     var value = m ? m.editor.getValue() : null;
     var norm = value === null ? '' : value.replace(/\\r\\n/g, '\\n');
     var lineCount = value === null ? null : norm.split('\\n').length;
-    var isUntitled = !title || /^Untitled script/i.test(title);
+    var isUntitled = !title || new RegExp(${JSON.stringify(UNTITLED_SOURCE)}, 'i').test(title);
     // Title declared by the script itself: indicator("...") / strategy("...") / library("...")
     var tm = norm.match(/^[ \\t]*(indicator|strategy|library)\\s*\\(\\s*(["'])([^"'\\n]*)\\2/m);
     var scriptTitle = tm ? tm[3] : null;
-    // TradingView's blank templates: a default title and a handful of lines. Not user work.
-    var pristine = isUntitled && lineCount !== null && lineCount <= 12 &&
-      /^(My script|My strategy|MyLibrary)$/.test(scriptTitle || '');
+    // TradingView's blank templates are not user work.
+    var pristine = isUntitled && value !== null && ${IS_BLANK_JS('value')};
     // A saved script reports "Unsaved version" once modified. An untitled script has no version
     // selector, so for it "unsaved" means: holds something other than the blank template.
-    var unsaved = isUntitled ? !pristine : (versionLabel === 'Unsaved version' || saveUnsaved);
+    var isUnsavedVersion = new RegExp(${JSON.stringify(exactSource('unsavedVersion'))}, 'i').test(versionLabel || '');
+    var unsaved = savePending || (isUntitled ? !pristine : (isUnsavedVersion || saveUnsaved));
     return {
       editor_found: !!m,
       title: title,
@@ -209,106 +257,115 @@ const EDITOR_STATE_JS = `
 
 const CLICK_TITLE_MENU_JS = `
   (function() {
+    var title = (${ON_SCREEN_QUERY_JS})('[data-qa-id="pine-script-title-button"]');
+    if (title) { title.click(); return true; }
     var els = document.querySelectorAll('[class*="nameButton"]');
     for (var i = 0; i < els.length; i++) { if (els[i].offsetParent !== null) { els[i].click(); return true; } }
     return false;
   })()
 `;
 
-const MENU_ITEM_SELECTOR = '[role="menuitem"], [class*="menu"] [class*="item"], [class*="popup"] [class*="item"], [class*="dropdown"] [class*="item"]';
+const MENU_ITEM_SELECTOR = '[data-qa-id="menu-inner"] [role="row"], [role="menuitem"], [class*="menu"] [class*="item"], [class*="popup"] [class*="item"], [class*="dropdown"] [class*="item"]';
 
-// mode: 'click' → clicks the first visible menu item whose text starts with `label`, returns its text
-//       'rect'  → returns the centre {x,y} of that item (for real pointer events / hover flyouts)
-const menuItemJS = (label, mode) => `
+// Finds the first visible menu row that is exactly the label (any language), optionally followed
+// by an ellipsis or shortcut. mode: 'click' → clicks it, returns its text
+//                           mode: 'rect'  → returns its centre {x,y} (for hover flyouts)
+export const menuItemJS = (key, mode) => `
   (function() {
-    var want = ${JSON.stringify(label)};
-    var els = document.querySelectorAll(${JSON.stringify(MENU_ITEM_SELECTOR)});
-    for (var i = 0; i < els.length; i++) {
-      var e = els[i];
-      if (e.offsetParent === null) continue;
-      var s = (e.textContent || '').trim();
-      if (s.indexOf(want) === 0) {
-        ${mode === 'click'
-          ? "e.click(); return s;"
-          : "var r = e.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 };"}
+    var exact = new RegExp(${JSON.stringify(menuSource(key))}, 'i');
+    var e = Array.prototype.slice.call(document.querySelectorAll(${JSON.stringify(MENU_ITEM_SELECTOR)}))
+      .find(function(x) { return x.offsetParent !== null && exact.test((x.textContent || '').trim()); });
+    if (!e) return null;
+    ${mode === 'click'
+      ? "var s = (e.textContent || '').trim(); e.click(); return s;"
+      : 'var r = e.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 };'}
+  })()
+`;
+
+// Centre of the first visible leaf-ish element inside an open menu whose text is the label. Only
+// menus are searched: Chinese labels repeat elsewhere (the toolbar's Indicators is also "指標").
+export const flyoutItemRectJS = (key) => `
+  (function() {
+    var want = ${JSON.stringify(words(key))};
+    var roots = document.querySelectorAll('[data-qa-id="menu-inner"], [data-name="menu-inner"], [role="menu"], [class*="menuBox"]');
+    for (var r = 0; r < roots.length; r++) {
+      var els = roots[r].querySelectorAll('*');
+      for (var i = 0; i < els.length; i++) {
+        var e = els[i];
+        if (e.children.length > 4 || e.offsetParent === null || want.indexOf((e.textContent || '').trim()) === -1) continue;
+        var box = e.getBoundingClientRect();
+        if (box.width > 0 && box.height > 0) return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
       }
     }
     return null;
   })()
 `;
 
-// Centre of the first visible leaf-ish element whose trimmed text equals `text` (optionally inside `scopeSel`)
-const exactTextRectJS = (text, scopeSel) => `
+// ── Dialogs ──
+// Neither has role="dialog"; both are found by data-name and their buttons by data-qa-id.
+const RENAME_DIALOG = `(${ON_SCREEN_QUERY_JS})('[data-name="rename-dialog"]')`;
+const WARNING_DIALOG = `(${ON_SCREEN_QUERY_JS})('[data-name="warning-dialog"]')`;
+const RENAME_OPEN_JS = `!!${RENAME_DIALOG}`;
+const WARNING_OPEN_JS = `!!${WARNING_DIALOG}`;
+
+// The name dialog of an untitled script. Returns 'none', 'unidentified', or 'ready' after filling
+// in the name.
+export const SAVE_DIALOG_JS = (name) => `
   (function() {
-    var want = ${JSON.stringify(text)};
-    var root = ${scopeSel ? `document.querySelector(${JSON.stringify(scopeSel)})` : 'document'};
-    if (!root) return null;
-    var els = root.querySelectorAll('*');
-    for (var i = 0; i < els.length; i++) {
-      var e = els[i];
-      if (e.children.length > 4 || e.offsetParent === null) continue;
-      if ((e.textContent || '').trim() === want) {
-        var r = e.getBoundingClientRect();
-        if (r.width > 0 && r.height > 0) return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
-      }
+    var d = ${RENAME_DIALOG};
+    if (!d) return 'none';
+    var name = ${JSON.stringify(name || null)};
+    if (name) {
+      var input = d.querySelector('input');
+      if (!input) return 'unidentified';
+      input.focus();
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(input, name);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
     }
-    return null;
+    return 'ready';
   })()
 `;
 
-const DIALOG_INFO_JS = `
+const clickRenameJS = (id) => `
   (function() {
-    var out = [];
-    var ds = document.querySelectorAll('[role="dialog"]');
-    for (var i = 0; i < ds.length; i++) {
-      var d = ds[i];
-      if (d.offsetParent === null) continue;
-      var inputs = [], ins = d.querySelectorAll('input');
-      for (var j = 0; j < ins.length; j++) if (ins[j].offsetParent !== null) inputs.push({ placeholder: ins[j].placeholder || '', value: String(ins[j].value || '').slice(0, 80) });
-      var buttons = [], bs = d.querySelectorAll('button');
-      for (var k = 0; k < bs.length; k++) if (bs[k].offsetParent !== null) buttons.push((bs[k].textContent || '').trim().slice(0, 30) || ('[' + (bs[k].getAttribute('aria-label') || '') + ']'));
-      out.push({ text: (d.textContent || '').trim().slice(0, 120), inputs: inputs, buttons: buttons });
-    }
-    return out;
+    var d = ${RENAME_DIALOG};
+    var b = d && d.querySelector('[data-qa-id="${id}"]');
+    if (!b || b.disabled) return false;
+    b.click();
+    return true;
+  })()
+`;
+export const CONFIRM_SAVE_JS = clickRenameJS('save-btn');
+export const CANCEL_SAVE_JS = clickRenameJS('cancel-btn');
+
+// "Save the script before switching?" Its ok-btn SAVES and is never clicked. Returns null (no
+// dialog), 'discarded' (only with `discard`), 'cancelled', or 'unidentified' (cancelled if possible).
+export const UNSAVED_PROMPT_JS = (discard) => `
+  (function() {
+    var d = ${WARNING_DIALOG};
+    if (!d) return null;
+    var cancel = d.querySelector('[data-qa-id="cancel-btn"]');
+    var b = ${!!discard} ? d.querySelector('[data-qa-id="dontSave-btn"]') : cancel;
+    if (!b) { if (cancel) cancel.click(); return 'unidentified'; }
+    b.click();
+    return ${!!discard} ? 'discarded' : 'cancelled';
   })()
 `;
 
-// Clicks the first visible button in any open dialog whose text/aria-label matches the regex source
-const clickDialogButtonJS = (regexSource) => `
-  (function() {
-    var re = new RegExp(${JSON.stringify(regexSource)}, 'i');
-    var ds = document.querySelectorAll('[role="dialog"]');
-    for (var i = 0; i < ds.length; i++) {
-      var d = ds[i];
-      if (d.offsetParent === null) continue;
-      var bs = d.querySelectorAll('button');
-      for (var k = 0; k < bs.length; k++) {
-        var b = bs[k];
-        if (b.offsetParent === null) continue;
-        var s = ((b.textContent || '').trim() + ' ' + (b.getAttribute('aria-label') || '')).trim();
-        if (re.test(s)) { b.click(); return s; }
-      }
-    }
-    return null;
-  })()
-`;
+async function assertNoUnsavedPrompt() {
+  if (await evaluate(WARNING_OPEN_JS)) throw new Error('A TradingView warning dialog is already open. Answer it first; nothing was changed.');
+}
 
-const setDialogInputJS = (value) => `
-  (function() {
-    var ins = document.querySelectorAll('[role="dialog"] input');
-    for (var i = 0; i < ins.length; i++) {
-      var inp = ins[i];
-      if (inp.offsetParent === null) continue;
-      var setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
-      inp.focus();
-      setter.call(inp, ${JSON.stringify(value)});
-      inp.dispatchEvent(new Event('input', { bubbles: true }));
-      inp.dispatchEvent(new Event('change', { bubbles: true }));
-      return inp.value;
-    }
-    return null;
-  })()
-`;
+/** Answers the dialog a switch of scripts raised: "don't save" with force, otherwise cancel. */
+async function answerUnsavedPrompt(force) {
+  const answer = await evaluate(UNSAVED_PROMPT_JS(force));
+  if (answer === 'cancelled') throw new Error('TradingView asked whether to save before switching. Cancelled; nothing was changed. Save first (pine_save) or pass force:true to discard.');
+  if (answer === 'unidentified') throw new Error('TradingView showed a warning without a "don\'t save" button. Nothing was discarded; check the editor.');
+  return answer;
+}
+
+const PICKER_OPEN_JS = `!!(${ON_SCREEN_QUERY_JS})('[data-name="open-user-script-dialog"]')`;
 
 async function realMouse(x, y, { click = true } = {}) {
   const c = await getClient();
@@ -331,17 +388,12 @@ async function openTitleMenu() {
   await delay(500);
 }
 
-async function openDialogs() {
-  return (await evaluate(DIALOG_INFO_JS)) || [];
-}
-
 /**
  * Which script is the editor bound to, and does it have unsaved changes?
  * Read this before any operation that replaces the buffer.
  */
 export async function getEditorState() {
-  const editorReady = await ensurePineEditorOpen();
-  if (!editorReady) throw new Error('Could not open Pine Editor.');
+  await ensurePineEditorOpen();
   const s = await evaluate(EDITOR_STATE_JS);
   if (!s || !s.editor_found) throw new Error('Monaco editor not found.');
   return { success: true, ...s };
@@ -370,7 +422,7 @@ export function assertBufferReplaceable(state, { force = false, target, incoming
     if (!state.unsaved) return; // blank template — nothing to lose
     const own = state.script_title || 'untitled';
     const sameScript = incomingTitle != null && state.script_title != null
-      && incomingTitle === state.script_title && !/^(My script|My strategy|MyLibrary)$/.test(state.script_title);
+      && incomingTitle === state.script_title && !DEFAULT_SCRIPT_TITLES.includes(state.script_title);
     if (sameScript) return; // iterating on the same untitled script
     throw new Error(`Refusing to ${action}: the Pine Editor holds unsaved work titled "${own}"${lines} in an untitled script` +
       (incomingTitle != null ? ` and the new source is titled "${incomingTitle}"` : '') +
@@ -559,8 +611,7 @@ export async function check({ source }) {
 // ── Functions requiring TradingView connection ──
 
 export async function getSource() {
-  const editorReady = await ensurePineEditorOpen();
-  if (!editorReady) throw new Error('Could not open Pine Editor or Monaco not found in React fiber tree.');
+  await ensurePineEditorOpen();
 
   const source = await evaluate(`
     (function() {
@@ -610,32 +661,96 @@ export async function setSource({ source, target, force = false } = {}) {
 }
 
 
+// Studies on the chart, with what changes when a Pine script behind one is updated.
+const STUDIES_JS = `
+  (function() {
+    try {
+      var chart = window.TradingViewApi._activeChartWidgetWV.value();
+      return chart.getAllStudies().map(function(s) {
+        var sig = [];
+        try {
+          sig = chart.getStudyById(s.id).getInputValues()
+            .filter(function(i) { return i.id === 'text' || i.id === 'pineId' || i.id === 'pineVersion'; })
+            .map(function(i) { return i.value; });
+        } catch (e) { /* not a Pine study */ }
+        return { id: s.id, name: s.name, sig: JSON.stringify(sig) };
+      });
+    } catch (e) { return null; }
+  })()
+`;
+
+const MARKERS_JS = `
+  (function() {
+    var m = ${FIND_MONACO};
+    if (!m) return [];
+    var model = m.editor.getModel();
+    if (!model) return [];
+    return m.env.editor.getModelMarkers({ resource: model.uri }).map(function(mk) {
+      return { line: mk.startLineNumber, column: mk.startColumn, message: mk.message, severity: mk.severity };
+    });
+  })()
+`;
+
+const hasErrors = (markers) => markers.some(e => e.severity >= 8);
+
+const CLICK_RUN_BUTTON_JS = `
+  (function() {
+    var found = ${FIND_RUN_BUTTON};
+    if (!found) return null;
+    found.el.click();
+    return found.how;
+  })()
+`;
+
+/**
+ * Clicks add-to-chart / update-on-chart (waiting up to 5 s for the button, which is briefly gone
+ * after the source changes), then waits up to 10 s for the study to be added or updated, or for a
+ * compile error. No keyboard shortcut fallback: it could report success without doing anything.
+ */
 export async function compile() {
-  const editorReady = await ensurePineEditorOpen();
-  if (!editorReady) throw new Error('Could not open Pine Editor.');
+  await ensurePineEditorOpen();
+  const before = await evaluate(STUDIES_JS);
 
-  const clicked = await evaluate(`
-    (function() {
-      var found = ${FIND_RUN_BUTTON};
-      if (!found) return null;
-      found.el.click();
-      return found.how;
-    })()
-  `);
-
+  let clicked = null;
+  for (let i = 0; i < 20 && !clicked; i++) {
+    clicked = await evaluate(CLICK_RUN_BUTTON_JS);
+    if (!clicked) await delay(250);
+  }
   if (!clicked) {
-    const c = await getClient();
-    await c.Input.dispatchKeyEvent({ type: 'keyDown', modifiers: 2, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
-    await c.Input.dispatchKeyEvent({ type: 'keyUp', key: 'Enter', code: 'Enter' });
+    const errors = (await evaluate(MARKERS_JS)) || [];
+    return { success: false, button_clicked: null, has_errors: hasErrors(errors), errors, study_added: null, study_updated: null, studies_added: null,
+      error: 'The add-to-chart / update-on-chart button did not appear within 5 s. Nothing was clicked.' };
   }
 
-  await new Promise(r => setTimeout(r, 2000));
-  return { success: true, button_clicked: clicked || 'keyboard_shortcut', source: 'dom_fallback' };
+  let errors = [], after = null, added = [], updated = false;
+  for (let i = 0; i < 40; i++) {
+    await delay(250);
+    errors = (await evaluate(MARKERS_JS)) || [];
+    after = await evaluate(STUDIES_JS);
+    if (before && after) {
+      // The caller checks the names: a title cannot be read reliably from Pine source.
+      const old = new Map(before.map(s => [s.id, s.sig]));
+      added = after.filter(s => !old.has(s.id)).map(s => s.name);
+      updated = after.some(s => old.has(s.id) && old.get(s.id) !== s.sig);
+    }
+    // Markers can be stale right after the click, so give a compile error a second to settle.
+    if (added.length || updated || (i >= 3 && hasErrors(errors))) break;
+  }
+
+  const known = !!(before && after);
+  const failed = hasErrors(errors);
+  const success = !failed && (added.length > 0 || updated);
+  return {
+    success, button_clicked: clicked, has_errors: failed, errors,
+    study_added: known ? added.length > 0 : null, study_updated: known ? updated : null,
+    studies_added: known ? added : null,
+    ...(success ? {} : { error: failed ? 'Compile errors; see errors.'
+      : '無法確認 (cannot confirm): the button was clicked, but no study was added or updated within 10 s. Check the chart.' }),
+  };
 }
 
 export async function getErrors() {
-  const editorReady = await ensurePineEditorOpen();
-  if (!editorReady) throw new Error('Could not open Pine Editor.');
+  await ensurePineEditorOpen();
 
   const errors = await evaluate(`
     (function() {
@@ -658,55 +773,73 @@ export async function getErrors() {
   };
 }
 
+// The editor's Save button; its menu item is the fallback when the button is not there.
+const CLICK_SAVE_BUTTON_JS = `
+  (function() {
+    var b = (${ON_SCREEN_QUERY_JS})('[data-qa-id="pine-script-save-button"]');
+    if (!b || b.disabled) return null;
+    b.click();
+    return true;
+  })()
+`;
+
 /**
- * Save the bound script through the editor's own menu (title control → "Save script").
- * Ctrl+S via CDP is not honoured on macOS (TradingView binds ⌘S and needs editor focus), and the
- * toolbar save button is a hidden element — the menu item is the path that reliably works.
- * For an untitled script TradingView opens a name dialog; `name` overrides its pre-filled value.
- * Reports success only when the version selector no longer shows "Unsaved version".
+ * Save the bound script with the editor's Save button, or "Save script" in the title menu.
+ * Ctrl+S via CDP is not honoured on macOS. For an untitled script TradingView opens a name dialog;
+ * `name` overrides its pre-filled value. Reports success only when the version selector no longer
+ * shows "Unsaved version".
  */
 export async function save({ name } = {}) {
   const before = await getEditorState();
+  if (await evaluate(RENAME_OPEN_JS)) throw new Error('A name dialog is already open. Close it first; nothing was saved.');
 
-  await openTitleMenu();
-  const clicked = await evaluate(menuItemJS('Save script', 'click'));
-  if (!clicked) {
-    await pressEscape();
-    throw new Error('"Save script" not found in the Pine Editor menu (TradingView UI may have changed). Nothing was saved.');
-  }
-  await delay(800);
+  let byButton = false, dialog = 'none', after = null, saved = false, cancelled = false;
+  try {
+    byButton = await evaluate(CLICK_SAVE_BUTTON_JS);
+    if (!byButton) {
+      await openTitleMenu();
+      if (!await evaluate(menuItemJS('saveScript', 'click'))) {
+        await pressEscape();
+        throw new Error('Neither the Save button nor "Save script" in the Pine Editor menu was usable. Nothing was saved.');
+      }
+    }
 
-  // Untitled scripts get a "Save script" name dialog
-  let dialogHandled = false;
-  const nameDialog = (await openDialogs()).find(d => d.inputs.length >= 1);
-  if (nameDialog) {
-    if (name) await evaluate(setDialogInputJS(name));
-    const confirmed = await evaluate(clickDialogButtonJS('^(Save|Save script|OK)$'));
-    if (!confirmed) throw new Error('The Save dialog appeared but its Save button was not found — the dialog is still open.');
-    dialogHandled = true;
-  }
+    // Untitled scripts get a name dialog
+    for (let i = 0; i < (before.is_untitled ? 15 : 4) && dialog === 'none'; i++) {
+      await delay(200);
+      dialog = await evaluate(SAVE_DIALOG_JS(name));
+    }
+    let confirmed = false;
+    if (dialog === 'ready') {
+      await delay(200);
+      confirmed = await evaluate(CONFIRM_SAVE_JS);
+    }
 
-  let after = null;
-  for (let i = 0; i < 30; i++) {
-    await delay(200);
-    after = await evaluate(EDITOR_STATE_JS);
-    if (after && !after.unsaved && after.version_label && after.version_label !== 'Unsaved version') break;
+    for (let i = 0; i < 30 && (dialog === 'none' || confirmed); i++) {
+      await delay(200);
+      after = await evaluate(EDITOR_STATE_JS);
+      // An untitled script is saved once it has a version or a name of its own.
+      saved = !!(after && !after.unsaved && (!before.is_untitled || after.version_label || !after.is_untitled))
+        && !(dialog === 'ready' && await evaluate(RENAME_OPEN_JS));
+      if (saved) break;
+    }
+  } finally {
+    // Never leave the name dialog on screen after a failure, including a read that threw.
+    if (!saved) cancelled = await evaluate(CANCEL_SAVE_JS).catch(() => false);
   }
-  const saved = !!(after && !after.unsaved);
 
   return {
     success: saved,
-    action: dialogHandled ? 'saved_with_dialog' : 'menu_save_script',
+    action: dialog === 'ready' ? 'saved_with_dialog' : byButton ? 'save_button' : 'menu_save_script',
     title: after?.title ?? before.title,
     version_label: after?.version_label ?? null,
     was_unsaved: before.unsaved,
-    ...(saved ? {} : { error: 'Save did not register — the version selector still shows "Unsaved version". Check the editor for an error message.' }),
+    ...(saved ? {} : { error: `Save did not register.${cancelled ? ' The name dialog was cancelled.' : ''} Check the editor for an error message.` }),
   };
 }
 
 export async function getConsole() {
-  const editorReady = await ensurePineEditorOpen();
-  if (!editorReady) throw new Error('Could not open Pine Editor.');
+  await ensurePineEditorOpen();
 
   const entries = await evaluate(`
     (function() {
@@ -742,8 +875,8 @@ export async function getConsole() {
         if (tsMatch) ts = tsMatch[0];
         var type = 'info';
         var cls = rows[i].className || '';
-        if (/error/i.test(cls) || /error/i.test(text.substring(0, 30))) type = 'error';
-        else if (/compil/i.test(text.substring(0, 40))) type = 'compile';
+        if (/error/i.test(cls) || new RegExp(${JSON.stringify(containsSource('errorWord'))}, 'i').test(text.substring(0, 30))) type = 'error';
+        else if (new RegExp(${JSON.stringify(containsSource('compileWord'))}, 'i').test(text.substring(0, 40))) type = 'compile';
         else if (/warn/i.test(cls)) type = 'warning';
         results.push({ timestamp: ts, type: type, message: text });
       }
@@ -754,71 +887,6 @@ export async function getConsole() {
   return { success: true, entries: entries || [], entry_count: entries?.length || 0 };
 }
 
-export async function smartCompile() {
-  const editorReady = await ensurePineEditorOpen();
-  if (!editorReady) throw new Error('Could not open Pine Editor.');
-
-  const studiesBefore = await evaluate(`
-    (function() {
-      try {
-        var chart = window.TradingViewApi._activeChartWidgetWV.value();
-        if (chart && typeof chart.getAllStudies === 'function') return chart.getAllStudies().length;
-      } catch(e) {}
-      return null;
-    })()
-  `);
-
-  const buttonClicked = await evaluate(`
-    (function() {
-      var found = ${FIND_RUN_BUTTON};
-      if (!found) return null;
-      found.el.click();
-      return found.how;
-    })()
-  `);
-
-  if (!buttonClicked) {
-    const c = await getClient();
-    await c.Input.dispatchKeyEvent({ type: 'keyDown', modifiers: 2, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
-    await c.Input.dispatchKeyEvent({ type: 'keyUp', key: 'Enter', code: 'Enter' });
-  }
-
-  await new Promise(r => setTimeout(r, 2500));
-
-  const errors = await evaluate(`
-    (function() {
-      var m = ${FIND_MONACO};
-      if (!m) return [];
-      var model = m.editor.getModel();
-      if (!model) return [];
-      var markers = m.env.editor.getModelMarkers({ resource: model.uri });
-      return markers.map(function(mk) {
-        return { line: mk.startLineNumber, column: mk.startColumn, message: mk.message, severity: mk.severity };
-      });
-    })()
-  `);
-
-  const studiesAfter = await evaluate(`
-    (function() {
-      try {
-        var chart = window.TradingViewApi._activeChartWidgetWV.value();
-        if (chart && typeof chart.getAllStudies === 'function') return chart.getAllStudies().length;
-      } catch(e) {}
-      return null;
-    })()
-  `);
-
-  const studyAdded = (studiesBefore !== null && studiesAfter !== null) ? studiesAfter > studiesBefore : null;
-
-  return {
-    success: true,
-    button_clicked: buttonClicked || 'keyboard_shortcut',
-    has_errors: errors?.length > 0,
-    errors: errors || [],
-    study_added: studyAdded,
-  };
-}
-
 /**
  * Create a genuinely new script through the editor menu: title control → "Create new" (a hover
  * flyout) → Indicator / Strategy / Library. This rebinds the editor to a fresh "Untitled script".
@@ -827,17 +895,19 @@ export async function smartCompile() {
  * Guarded: refuses if the current buffer has unsaved changes (unless force).
  */
 export async function newScript({ type = 'indicator', force = false } = {}) {
-  const kind = { indicator: 'Indicator', strategy: 'Strategy', library: 'Library' }[String(type).toLowerCase()];
+  const kindKey = ['indicator', 'strategy', 'library'].find(k => k === String(type).toLowerCase());
+  const kind = kindKey && LABELS[kindKey].en[0];
   if (!kind) throw new Error(`Unknown script type "${type}". Use indicator, strategy, or library.`);
 
   const state = await getEditorState();
   if (state.unsaved && !force) {
-    throw new Error(`Refusing to create a new script: the editor has unsaved changes in "${state.title || 'Untitled script'}" ` +
+    throw new Error(`Refusing to create a new script: the editor has unsaved changes in "${state.title || LABELS.untitledScript.en[0]}" ` +
       `(${state.line_count} lines). Save them first (pine_save) or pass force:true to discard them.`);
   }
+  await assertNoUnsavedPrompt();
 
   await openTitleMenu();
-  const createNew = await evaluate(menuItemJS('Create new', 'rect'));
+  const createNew = await evaluate(menuItemJS('createNew', 'rect'));
   if (!createNew) {
     await pressEscape();
     throw new Error('"Create new" not found in the Pine Editor menu (TradingView UI may have changed). Nothing was changed.');
@@ -846,11 +916,11 @@ export async function newScript({ type = 'indicator', force = false } = {}) {
   // "Create new" is a flyout that opens on hover; a plain click does nothing.
   await realMouse(createNew.x, createNew.y, { click: false });
   await delay(700);
-  let item = await evaluate(exactTextRectJS(kind));
+  let item = await evaluate(flyoutItemRectJS(kindKey));
   if (!item) {
     await realMouse(createNew.x, createNew.y);
     await delay(700);
-    item = await evaluate(exactTextRectJS(kind));
+    item = await evaluate(flyoutItemRectJS(kindKey));
   }
   if (!item) {
     await pressEscape();
@@ -861,8 +931,10 @@ export async function newScript({ type = 'indicator', force = false } = {}) {
   let after = null;
   for (let i = 0; i < 25; i++) {
     await delay(200);
+    if (await answerUnsavedPrompt(force)) continue;
     after = await evaluate(EDITOR_STATE_JS);
-    if (after && after.is_untitled && after.line_count !== null && after.line_count < 20) {
+    // Discarding work: only the blank template proves the editor really switched.
+    if (after && after.is_untitled && after.line_count !== null && after.line_count < 20 && (!state.unsaved || after.pristine_template)) {
       return {
         success: true,
         type: kind.toLowerCase(),
@@ -898,7 +970,7 @@ export async function openScript({ name, force = false } = {}) {
 
   const state = await getEditorState();
   if (state.unsaved && !force) {
-    throw new Error(`Refusing to open "${name}": the editor has unsaved changes in "${state.title || 'Untitled script'}" ` +
+    throw new Error(`Refusing to open "${name}": the editor has unsaved changes in "${state.title || LABELS.untitledScript.en[0]}" ` +
       `(${state.line_count} lines). Save them first (pine_save) or pass force:true to discard them.`);
   }
 
@@ -917,8 +989,9 @@ export async function openScript({ name, force = false } = {}) {
     return { success: true, name: match.name, script_id: match.id, version: match.version, title: state.title, lines: state.line_count, already_open: true, opened: true, source: 'ui' };
   }
 
+  await assertNoUnsavedPrompt();
   await openTitleMenu();
-  const clicked = await evaluate(menuItemJS('Open script', 'click'));
+  const clicked = await evaluate(menuItemJS('openScript', 'click'));
   if (!clicked) {
     await pressEscape();
     throw new Error('"Open script…" not found in the Pine Editor menu (TradingView UI may have changed). Nothing was changed.');
@@ -927,7 +1000,7 @@ export async function openScript({ name, force = false } = {}) {
   let dialogSeen = false;
   for (let i = 0; i < 20; i++) {
     await delay(200);
-    if ((await openDialogs()).some(d => /Open my script/i.test(d.text))) { dialogSeen = true; break; }
+    if (await evaluate(PICKER_OPEN_JS)) { dialogSeen = true; break; }
   }
   if (!dialogSeen) throw new Error('The "Open my script" dialog did not appear.');
 
@@ -949,20 +1022,18 @@ export async function openScript({ name, force = false } = {}) {
   })()`);
   if (!picked) throw new Error('Saved-script row was not selected');
 
+  const closePicker = () => evaluate(`(function() { var b = document.querySelector('[data-name="open-user-script-dialog"] [data-qa-id="close"]'); if (b) b.click(); return !!b; })()`);
   let after = null;
-  for (let i = 0; i < 25; i++) {
-    await delay(200);
-    // If TradingView asks about discarding unsaved changes, honour force; otherwise leave it for the user.
-    const prompt = (await openDialogs()).find(d => /unsaved|save changes|not saved/i.test(d.text));
-    if (prompt) {
-      if (!force) throw new Error('TradingView is asking about unsaved changes — dialog left open for you to decide.');
-      await evaluate(clickDialogButtonJS("^(Don'?t save|Don’t save|Discard( changes)?|No)$"));
+  try {
+    for (let i = 0; i < 25; i++) {
+      await delay(200);
+      if (await answerUnsavedPrompt(force)) continue;
+      after = await evaluate(EDITOR_STATE_JS);
+      if (after && after.title === match.name && await sourceMatches()) break;
     }
-    after = await evaluate(EDITOR_STATE_JS);
-    if (after && after.title === match.name && await sourceMatches()) break;
+  } finally {
+    await closePicker();
   }
-
-  if ((await openDialogs()).some(d => /Open my script/i.test(d.text))) await evaluate(clickDialogButtonJS('close menu'));
 
   if (!after || after.title !== match.name || !await sourceMatches()) {
     throw new Error(`Clicked "${match.name}" but the editor title is "${after?.title}" — open did not complete.`);

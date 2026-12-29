@@ -10,13 +10,17 @@
  * (Approach from issue #155 and PR #163, verified on Desktop 3.1.0.)
  */
 import CDP from 'chrome-remote-interface';
-import { getClient, reconnectTo, PAGE_TAB_JS, CDP_HOST, CDP_PORT, assertCdpAllowed } from '../connection.js';
+import { getClient, reconnectTo, PAGE_TAB_JS, TAB_LAYOUT_NAME_JS, CDP_HOST, CDP_PORT, assertCdpAllowed } from '../connection.js';
+import { words, exactSource } from './labels.js';
 
-const TAB_BAR_JS = `Array.prototype.map.call(document.querySelectorAll('.tabs-container .tab'), function(el) {
-  var n = el.querySelector('.layout-name'), s = el.querySelector('.symbol'), t = el.querySelector('.tab-title');
-  return { key: el.id, active: el.classList.contains('active'), layout: n ? n.textContent.trim() : null,
-           symbol: s ? s.textContent.trim() : null, title: (t || el).textContent.trim() };
-})`;
+const TAB_BAR_JS = `(function() {
+  var layoutName = ${TAB_LAYOUT_NAME_JS};
+  return Array.prototype.map.call(document.querySelectorAll('.tabs-container .tab'), function(el) {
+    var s = el.querySelector('.symbol'), t = el.querySelector('.tab-title');
+    return { key: el.id, active: el.classList.contains('active'), layout: layoutName(el),
+             symbol: s ? s.textContent.trim() : null, title: (t || el).textContent.trim() };
+  });
+})()`;
 
 /** Chart and new-tab page targets, each chart labelled with its layout name and symbol. */
 async function describeTargets() {
@@ -36,11 +40,39 @@ async function describeTargets() {
 
 const bare = (s) => String(s || '').split(':').pop().toUpperCase();
 
-// The landing page (layout picker) new-tab title is localized. Match the
-// common EN and ZH (simplified/traditional) variants so tab detection stays
-// language-neutral on both English and Chinese TradingView builds.
-function isNewTabTitle(title) {
-  return /^(new tab|新标签页|新分頁|新页面)$/i.test((title || '').trim());
+// The landing page (layout picker) new-tab title is localized.
+export function isNewTabTitle(title) {
+  return new RegExp(exactSource('newTab'), 'i').test((title || '').trim());
+}
+
+/**
+ * Match tab-bar entries to page targets by layout name and symbol; the symbol alone only when the
+ * tab bar shows no layout name. Entries that cannot be told apart are left unmatched.
+ */
+export function matchTabs(bar, targets) {
+  const used = new Set();
+  const isNewEntry = (b) => !b.layout && isNewTabTitle(b.title);
+  const take = (t) => { if (t) used.add(t.id); return t || null; };
+  const only = (list) => list.length === 1 ? list[0] : null;
+  const charts = targets.filter(t => t.is_chart);
+  const same = (a, b) => bare(a.symbol) === bare(b.symbol);
+  return bar.map((b) => {
+    if (isNewEntry(b)) return { target: take(targets.find(t => !t.is_chart && !used.has(t.id))), ambiguous: false, is_new: true };
+    let pool, entries;
+    if (b.layout) {
+      pool = charts.filter(t => t.layout === b.layout);
+      entries = bar.filter(x => x.layout === b.layout);
+    } else {
+      pool = b.symbol ? charts.filter(t => same(t, b)) : [];
+      entries = bar.filter(x => !isNewEntry(x) && x.symbol && same(x, b));
+    }
+    const bySymbol = pool.filter(t => same(t, b));
+    const twins = entries.filter(x => same(x, b)).length;
+    const hit = twins === 1 ? (only(bySymbol) || (entries.length === 1 ? only(pool) : null)) : null;
+    const target = hit && !used.has(hit.id) ? take(hit) : null;
+    // Pages exist for it, but which one is this tab's is unknown.
+    return { target, ambiguous: !target && (twins > 1 ? bySymbol.length > 0 : bySymbol.length > 1), is_new: false };
+  });
 }
 
 /**
@@ -59,26 +91,9 @@ export async function list() {
     return { success: true, tab_count: tabs.length, tabs, note: 'Tab bar not found; listed in page-target order.' };
   }
 
-  // Match by layout name first. Right after TradingView starts, the tab bar can
-  // show an entry with only its symbol (no layout name yet); those are matched
-  // afterwards by symbol, and only when exactly one page fits.
-  const used = new Set();
-  const isNewEntry = (b) => !b.layout && isNewTabTitle(b.title);
-  const matched = bar.map((b) => {
-    if (!isNewEntry(b) && !b.layout) return null;
-    const pool = targets.filter(t => !used.has(t.id) && (isNewEntry(b) ? !t.is_chart : t.is_chart && t.layout === b.layout));
-    const t = pool.find(x => bare(x.symbol) === bare(b.symbol)) || pool[0] || null;
-    if (t) used.add(t.id);
-    return t;
-  });
-  bar.forEach((b, i) => {
-    if (matched[i] || isNewEntry(b) || !b.symbol) return;
-    const pool = targets.filter(t => !used.has(t.id) && t.is_chart && bare(t.symbol) === bare(b.symbol));
-    if (pool.length === 1) { matched[i] = pool[0]; used.add(pool[0].id); }
-  });
+  const matches = matchTabs(bar, targets);
   const tabs = bar.map((b, i) => {
-    const isNew = isNewEntry(b);
-    const t = matched[i];
+    const { target: t, ambiguous, is_new: isNew } = matches[i];
     return {
       index: i,
       active: b.active,
@@ -89,7 +104,8 @@ export async function list() {
       chart_id: t?.chart_id || null,
       is_chart: !isNew,
       // After a restart TradingView only loads a tab's page once it's opened.
-      loaded: !!t,
+      loaded: !!t || ambiguous,
+      ...(ambiguous ? { ambiguous: true } : {}),
       tab_key: b.key,
     };
   });
@@ -129,6 +145,22 @@ async function withShell(fn) {
     }
   }
   throw new Error('TradingView shell window (tab bar) not found. Is this TradingView Desktop with tabs?');
+}
+
+/** Read-only view of the tab bar for selfcheck. */
+export async function probeShell() {
+  return withShell((evalIn) => evalIn(`(function() {
+    return { tabs: document.querySelectorAll('.tabs-container .tab').length,
+      new_tab_button: !!document.querySelector('button[class*="create-new-tab"], [class*="create-new-tab"] button') };
+  })()`));
+}
+
+/** Read-only view of an open new-tab page, or null when none is open. */
+export async function probeLanding() {
+  const landing = await findLandingTarget();
+  if (!landing) return null;
+  return withTarget(landing.id, (ev) => ev(`({ create_button: !!document.querySelector('.create-new-layout-button'),
+    layout_list: !!document.querySelector('.layout-list-item') })`));
 }
 
 /** Find an open new-tab landing page target (shows the layout picker). */
@@ -219,7 +251,7 @@ export async function newTab({ layout, name } = {}) {
       const filled = await evalIn(`
         (function() {
           // The dialog's name field (not the landing page's Search box).
-          var inp = document.querySelector('input[placeholder="My layout"]');
+          var inp = document.querySelector(${JSON.stringify(words('newLayoutName').map(w => `input[placeholder="${w}"]`).join(', '))});
           if (!inp) {
             var dlg = document.querySelector('[class*="dialog"], [role="dialog"]');
             if (dlg) inp = dlg.querySelector('input');
@@ -238,10 +270,8 @@ export async function newTab({ layout, name } = {}) {
           var scope = document.querySelector('[class*="dialog"], [role="dialog"]') || document;
           var btns = scope.querySelectorAll('button');
           for (var i = 0; i < btns.length; i++) {
-            var t = (btns[i].textContent || '').trim().toLowerCase();
-            // "Create"/"建立"/"創建" — bilingual so the layout dialog works on
-            // both English and Chinese TradingView.
-            if ((t === 'create' || t === '建立' || t === '創建') && !btns[i].disabled) { btns[i].click(); return true; }
+            var t = (btns[i].textContent || '').trim();
+            if (new RegExp(${JSON.stringify(exactSource('create'))}, 'i').test(t) && !btns[i].disabled) { btns[i].click(); return true; }
           }
           return false;
         })()
@@ -372,11 +402,14 @@ export async function switchTab({ index }) {
 
   // A tab that hasn't been opened since TradingView started has no page yet;
   // clicking it starts loading one. Wait for it to appear before attaching.
+  const unclear = () => new Error(`Switched to "${tab.title}", but more than one open tab has this layout name and symbol, so its page cannot be identified. Rename or close the duplicate and retry.`);
+  if (tab.ambiguous) throw unclear();
   if (!tab.id && tab.is_chart) {
     for (let i = 0; i < 40 && !tab.id; i++) {
       await new Promise(r => setTimeout(r, 500));
-      const match = (await describeTargets()).find(t => t.is_chart && (tab.layout ? t.layout === tab.layout : bare(t.symbol) === bare(tab.symbol)));
-      if (match) { tab.id = match.id; tab.chart_id = match.chart_id; tab.symbol = match.symbol; }
+      const now = (await list()).tabs.find(t => tab.tab_key ? t.tab_key === tab.tab_key : t.index === tab.index);
+      if (now?.ambiguous) throw unclear();
+      if (now?.id) Object.assign(tab, { id: now.id, chart_id: now.chart_id, symbol: now.symbol });
     }
     if (!tab.id) throw new Error(`Switched to "${tab.title}" but its chart didn't finish loading within 20s. Retry tab_list in a moment.`);
   }

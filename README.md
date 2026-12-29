@@ -75,7 +75,7 @@ See [RESEARCH.md](RESEARCH.md) for open questions, findings, and related work.
 ## Prerequisites
 
 - **TradingView Desktop app** (paid subscription required for real-time data)
-- **Node.js 18+**
+- **Node.js 22.12+**
 - **Claude Code** with MCP support (for MCP tools) or any terminal (for CLI)
 - **macOS, Windows, or Linux**
 
@@ -83,7 +83,7 @@ See [RESEARCH.md](RESEARCH.md) for open questions, findings, and related work.
 
 Gives your AI assistant eyes and hands on your own chart:
 
-- **Pine Script development** — write, inject, compile, debug, and iterate on scripts with AI assistance
+- **Pine Script development** — write, inject, compile, debug, and iterate on scripts with AI assistance. An unsaved untitled draft may be overwritten again by source with the same non-default title, so a draft can be iterated on.
 - **Chart navigation** — change symbols, timeframes, zoom to dates, add/remove indicators
 - **Visual analysis** — read your chart's indicator values, price levels, and annotations
 - **Draw on charts** — trend lines, horizontal lines, rectangles, text annotations
@@ -231,7 +231,24 @@ tv replay start/step/stop/status/autoplay/trade
 tv stream quote/bars/values/lines/labels/tables/all
 tv ui click/keyboard/hover/scroll/find/eval/type/panel/fullscreen/mouse
 tv screenshot / discover / ui-state / range / scroll
+tv selfcheck                               # read-only interface check, see below
 ```
+
+`tv tab new --layout new --name "My test"` creates a named blank layout in a new tab; `--layout "<saved name>"` opens a saved one.
+
+## Supported interface languages
+
+TradingView in **English** and **Traditional Chinese (zh-TW)**. A few Simplified Chinese words are also matched, but Simplified Chinese is not supported as a whole. All matched interface text lives in [`src/core/labels.js`](src/core/labels.js); a test fails if code matches interface text anywhere else.
+
+### `tv selfcheck`
+
+Reports the interface language and whether the elements each feature needs can be found. It only reads: no clicks, no chart changes, no panels opened or closed. Each check is `found`, `missing` or `unknown` (only on screen while something is open, so not checked, and not counted as a pass). Exit code: `0` nothing missing, `1` something missing, `2` TradingView not reachable, so it can run on a schedule:
+
+```bash
+tv selfcheck || echo "TradingView interface changed or not running"
+```
+
+Open the Pine Editor, the watchlist and a new tab first to check more of them.
 
 ## Streaming
 

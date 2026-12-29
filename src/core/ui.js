@@ -2,6 +2,8 @@
  * Core UI automation logic.
  */
 import { evaluate, evaluateAsync, getClient } from '../connection.js';
+import { words, exactSource } from './labels.js';
+import { EDITOR_READY_JS, ensurePineEditorOpen } from './pine.js';
 
 export async function click({ by, value }) {
   const escaped = JSON.stringify(value);
@@ -30,6 +32,15 @@ export async function click({ by, value }) {
 
 export async function openPanel({ panel, action }) {
   const isBottomPanel = panel === 'pine-editor' || panel === 'strategy-tester';
+  // The Pine editor opens as its pine tools open it: the bottom bar alone gives an empty shell on
+  // current builds.
+  if (panel === 'pine-editor' && action !== 'close') {
+    const wasOpen = await evaluate(EDITOR_READY_JS);
+    if (action === 'open' || !wasOpen) {
+      await ensurePineEditorOpen();
+      return { success: true, panel, action, was_open: !!wasOpen, performed: 'opened' };
+    }
+  }
   if (isBottomPanel) {
     // The bottom bar's registered widget name for the Pine editor is
     // 'scripteditor' (see bwb._getWidgetConfigByNames) — 'pine-editor' is
@@ -44,15 +55,12 @@ export async function openPanel({ panel, action }) {
         var action = ${JSON.stringify(action)};
         var bottomArea = document.querySelector('[class*="layout__area--bottom"]');
         var isOpen = !!(bottomArea && bottomArea.offsetHeight > 50);
-        if (panel === 'pine-editor') { var monacoEl = document.querySelector('.monaco-editor.pine-editor-monaco'); isOpen = isOpen && !!monacoEl; }
+        // The Pine editor can be a floating dialog, so only what is on screen counts.
+        if (panel === 'pine-editor') isOpen = ${EDITOR_READY_JS};
         if (panel === 'strategy-tester') { var stratPanel = document.querySelector('[data-name="backtesting"]') || document.querySelector('[class*="strategyReport"]'); isOpen = isOpen && !!(stratPanel && stratPanel.offsetParent); }
         var performed = 'none';
-        if (action === 'open' || (action === 'toggle' && !isOpen)) {
-          // activateScriptEditorTab() silently no-ops while the widget is not
-          // in the bar's enabled list (the state after the user closes the
-          // panel), so enable + show first and only then activate the tab.
-          if (panel === 'pine-editor') { if (typeof bwb.setWidgetAvailability === 'function') bwb.setWidgetAvailability(widgetName, true); if (typeof bwb.showWidget === 'function') bwb.showWidget(widgetName); if (typeof bwb.activateScriptEditorTab === 'function') bwb.activateScriptEditorTab(); }
-          else { if (typeof bwb.showWidget === 'function') bwb.showWidget(widgetName); }
+        if (panel !== 'pine-editor' && (action === 'open' || (action === 'toggle' && !isOpen))) {
+          if (typeof bwb.showWidget === 'function') bwb.showWidget(widgetName);
           performed = 'opened';
         } else if (action === 'close' || (action === 'toggle' && isOpen)) {
           // hideWidget(name) was removed in newer TradingView builds; fall back to
@@ -76,19 +84,9 @@ export async function openPanel({ panel, action }) {
     // data-name on current builds and is found by its visible text
     // ("Trading Panel" / "交易"), so it falls through to a bilingual text scan.
     const selectorMap = {
-      'watchlist': {
-        dataNames: ['base', 'base-watchlist-widget-button'],
-        ariaLabels: ['Watchlist', 'Watchlist, details, and news', '觀察清單', '觀察清單、詳情和新聞'],
-      },
-      'alerts': {
-        dataNames: ['alerts', 'alerts-button'],
-        ariaLabels: ['Alerts', '快訊'],
-      },
-      'trading': {
-        dataNames: ['trading', 'trading-button'],
-        ariaLabels: ['Trading Panel', '交易面板'],
-        texts: ['Trading Panel', '交易'],
-      },
+      'watchlist': { dataNames: ['base', 'base-watchlist-widget-button'], ariaLabels: words('watchlist') },
+      'alerts': { dataNames: ['alerts', 'alerts-button'], ariaLabels: words('alerts') },
+      'trading': { dataNames: ['trading', 'trading-button'], ariaLabels: words('tradingPanel'), texts: words('tradingText') },
     };
     const sel = selectorMap[panel];
     const result = await evaluate(`
@@ -186,7 +184,7 @@ export async function layoutSwitch({ name }) {
       var btns = document.querySelectorAll('button');
       for (var i = 0; i < btns.length; i++) {
         var text = btns[i].textContent.trim();
-        if (/open anyway|don't save|discard|不儲存|不保存|仍然開啟|仍然打开|放棄|放弃/i.test(text)) {
+        if (new RegExp(${JSON.stringify(exactSource('discardAndOpen'))}, 'i').test(text)) {
           btns[i].click();
           return true;
         }

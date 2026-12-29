@@ -2,6 +2,7 @@ import { register } from "../router.js";
 import * as core from "../../core/morning.js";
 
 register("brief", {
+  changesChart: true,
   description:
     "Run your morning brief — scan watchlist, read indicators, apply your rules",
   options: {

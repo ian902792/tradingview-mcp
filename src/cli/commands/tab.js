@@ -10,7 +10,11 @@ register('tab', {
     }],
     ['new', {
       description: 'Open a new chart tab',
-      handler: () => core.newTab(),
+      options: {
+        layout: { type: 'string', short: 'l', description: '"new" for a blank new layout, or a saved layout name; omit to stay on the layout picker' },
+        name: { type: 'string', short: 'n', description: 'Name for the new layout (with --layout new)' },
+      },
+      handler: (opts) => core.newTab({ layout: opts.layout, name: opts.name }),
     }],
     ['close', {
       description: 'Close the current tab',

@@ -4,6 +4,42 @@ This fork tracks [tradesdontlie/tradingview-mcp](https://github.com/tradesdontli
 
 ## Unreleased
 
+### Traditional Chinese interface
+
+- English and Traditional Chinese are both supported. Interface text is collected in
+  `src/core/labels.js`; Traditional Chinese wording comes from TradingView's own translations,
+  replacing guessed words that never matched.
+- New tab page (`新頁籤`, layout name field, Create button), Pine Editor (opens from the Products
+  menu when the toolbar has no Pine button; Create new, Save, Open script; untitled script and
+  blank templates), layout safety's untitled-script check, dialogs, panels and `tv_ui_state`.
+- The untouched 14-line blank strategy template no longer counts as unsaved work.
+- `tv tab new` passes `--layout` and `--name` through.
+- Tabs are matched by layout name (the tab bar's leading `/ ` is removed), so two tabs showing the
+  same symbol are told apart. Tabs sharing name and symbol are reported `ambiguous`.
+- A command that changes a chart refuses (`ACTIVE_TAB_UNIDENTIFIED`) when TradingView's active
+  chart tab cannot be matched to a page, instead of using the first chart tab. Reads still work.
+- A closed Pine editor's hidden copies no longer count as an open editor. The editor is open when
+  a visible code editor and the script title button are both on screen; it opens from the toolbar
+  button or the Products menu, and a missing entry point is reported by name.
+- Pine buttons are found by `data-qa-id` inside the Pine dialog. `pine compile` waits for the
+  add/update button and its result, and fails instead of sending a keyboard shortcut.
+- Blank templates (indicator, strategy, library) are compared as whole files; any other text is
+  treated as your work, however short.
+- A saved script named like the untitled one still gets the cross-layout protection check, and a
+  tab with no loaded layout ID is matched by its `/chart/<id>` URL.
+- A single chart tab, or an unreadable tab bar, is never refused as unidentified.
+- README states the real Node.js floor, 22.12.
+- The first save of an untitled script uses TradingView's name dialog and cancels it on failure;
+  `pine new` / `pine open` answer the "save before switching?" dialog (discard with `--force`,
+  otherwise cancel). A save in flight counts as unsaved.
+- **Changed:** `pine compile`, `pine raw-compile`, `pine_compile` and `pine_smart_compile` are one
+  function. Compile errors, or no study added or updated, are `success: false`; `studies_added`
+  lists the names that appeared, for the caller to check.
+- With several chart tabs a change needs the active tab to be provably identified: no other tab with
+  its name and symbol, and one matching page. Other tabs need not be loaded.
+- New `tv selfcheck` (read-only; exit 1 when an element is missing).
+- `npm audit fix`.
+
 ### Safer alerts, without switching charts
 
 - `alert_create` takes an optional `symbol` (`EXCHANGE:SYMBOL`; CLI `--symbol`). The chart is

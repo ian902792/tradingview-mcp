@@ -5,6 +5,7 @@ register('draw', {
   description: 'Drawing tools (shape, list, get, remove, clear)',
   subcommands: new Map([
     ['shape', {
+      changesChart: true,
       description: 'Draw a shape on the chart',
       options: {
         type: { type: 'string', short: 't', description: 'Shape type: horizontal_line, trend_line, rectangle, text' },
@@ -30,10 +31,12 @@ register('draw', {
       handler: (opts, positionals) => core.getProperties({ entity_id: positionals[0] }),
     }],
     ['remove', {
+      changesChart: true,
       description: 'Remove a drawing by entity ID',
       handler: (opts, positionals) => core.removeOne({ entity_id: positionals[0] }),
     }],
     ['clear', {
+      changesChart: true,
       description: 'Remove all drawings',
       handler: () => core.clearAll(),
     }],

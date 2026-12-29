@@ -2,6 +2,8 @@
  * Core health/discovery/launch logic.
  */
 import { getClient, getTargetInfo, evaluate, CDP_HOST, CDP_PORT, assertCdpAllowed } from '../connection.js';
+import { ON_SCREEN_JS, EDITOR_READY_JS } from './pine.js';
+import { LABELS, escapeRe, containsSource, exactSource } from './labels.js';
 import { existsSync, cpSync, rmSync, readdirSync } from 'fs';
 import { execSync, execFileSync, spawn, spawnSync } from 'child_process';
 import { dirname, basename, join } from 'path';
@@ -92,6 +94,19 @@ export async function discover() {
   return { success: true, apis_available: available, apis_total: total, apis: paths };
 }
 
+// Pine editor buttons reported by tv_ui_state, by button text.
+export const KEY_BUTTON_PATTERNS = Object.freeze({
+  add_to_chart: containsSource('addToChart'),
+  save_and_add: containsSource('saveAndAdd'),
+  update_on_chart: containsSource('updateOnChart'),
+  // English also shows the word twice on this button.
+  save: `${exactSource('save')}|^(?:${LABELS.save.en.map(w => escapeRe(w).repeat(2)).join('|')})$`,
+  saved: '^' + containsSource('saved'),
+  publish_script: containsSource('publishScript'),
+  compile_errors: containsSource('errorWord'),
+  unsaved_version: containsSource('unsavedVersion'),
+});
+
 export async function uiState() {
   const state = await evaluate(`
     (function() {
@@ -100,7 +115,7 @@ export async function uiState() {
       ui.bottom_panel = { open: !!(bottom && bottom.offsetHeight > 50), height: bottom ? bottom.offsetHeight : 0 };
       var right = document.querySelector('[class*="layout__area--right"]');
       ui.right_panel = { open: !!(right && right.offsetWidth > 50), width: right ? right.offsetWidth : 0 };
-      var monacoEl = document.querySelector('.monaco-editor.pine-editor-monaco');
+      var monacoEl = ${EDITOR_READY_JS} ? [...document.querySelectorAll('.monaco-editor.pine-editor-monaco')].find(${ON_SCREEN_JS}) : null;
       ui.pine_editor = { open: !!monacoEl, width: monacoEl ? monacoEl.offsetWidth : 0, height: monacoEl ? monacoEl.offsetHeight : 0 };
       var stratPanel = document.querySelector('[data-name="backtesting"]') || document.querySelector('[class*="strategyReport"]');
       ui.strategy_tester = { open: !!(stratPanel && stratPanel.offsetParent) };
@@ -131,18 +146,8 @@ export async function uiState() {
         ui.buttons[region].push({ label: label.substring(0, 40), disabled: b.disabled, x: Math.round(rect.x), y: Math.round(rect.y) });
       }
       ui.key_buttons = {};
-      var keyLabels = {
-        // Bilingual EN+ZH patterns so the Pine editor button map resolves on
-        // both English and Chinese TradingView builds.
-        'add_to_chart': /add to chart|新增到圖表|添加至圖表|新增到图/i,
-        'save_and_add': /save and add|儲存並新增|保存并添加|儲存並添加/i,
-        'update_on_chart': /update on chart|更新到圖表|更新至圖表/i,
-        'save': /^save(save)?$|^儲存$|^保存$/i,
-        'saved': /^saved|^已儲存|^已保存/i,
-        'publish_script': /publish script|發佈指令碼|发布脚本|發佈腳本/i,
-        'compile_errors': /error|錯誤|错误/i,
-        'unsaved_version': /unsaved version|未儲存的版本|未保存的版本/i,
-      };
+      var keyLabels = ${JSON.stringify(KEY_BUTTON_PATTERNS)};
+      for (var p in keyLabels) keyLabels[p] = new RegExp(keyLabels[p], 'i');
       for (var i = 0; i < btns.length; i++) {
         var b = btns[i];
         if (b.offsetParent === null) continue;

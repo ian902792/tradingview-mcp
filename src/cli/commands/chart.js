@@ -8,6 +8,7 @@ register('state', {
 });
 
 register('symbol', {
+  changesChart: (opts, positionals) => !!positionals[0],
   description: 'Get or set the chart symbol',
   handler: async (opts, positionals) => {
     const sym = positionals[0];
@@ -18,6 +19,7 @@ register('symbol', {
 });
 
 register('timeframe', {
+  changesChart: (opts, positionals) => !!positionals[0],
   description: 'Get or set the chart timeframe',
   handler: async (opts, positionals) => {
     const tf = positionals[0];
@@ -28,6 +30,7 @@ register('timeframe', {
 });
 
 register('type', {
+  changesChart: (opts, positionals) => !!positionals[0],
   description: 'Get or set the chart type (Candles, Line, etc.)',
   handler: async (opts, positionals) => {
     const ct = positionals[0];
@@ -52,6 +55,7 @@ register('search', {
 });
 
 register('range', {
+  changesChart: (opts) => !!(opts.from && opts.to),
   description: 'Get or set the visible chart range',
   options: {
     from: { type: 'string', description: 'Start timestamp (unix seconds)' },
@@ -64,6 +68,7 @@ register('range', {
 });
 
 register('scroll', {
+  changesChart: true,
   description: 'Scroll the chart to a specific date',
   handler: (opts, positionals) => {
     if (!positionals[0]) throw new Error('Date required. Usage: tv scroll 2025-01-15');

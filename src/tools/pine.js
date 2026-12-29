@@ -45,7 +45,7 @@ export function registerPineTools(server) {
   });
 
   server.tool('pine_smart_compile', 'Intelligent compile: detects button, compiles, checks errors, reports study changes', {}, async () => {
-    try { return jsonResult(await core.smartCompile()); }
+    try { return jsonResult(await core.compile()); }
     catch (err) { return jsonResult({ success: false, error: err.message }, true); }
   });
 

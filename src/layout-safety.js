@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, writeFile, readFile, unlink, rmdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { UNTITLED_SOURCE } from './core/labels.js';
 
 // The rule: automation never changes one of the user's protected charts without their yes.
 // A chart is protected when the layout actually loaded in the tab (its loaded layout ID, not the
@@ -112,9 +113,12 @@ export async function loadProtection(root = ROOT) {
   });
   return { ids: new Set(layouts.map(l => l.id)), patterns, layouts: layouts.map(l => ({ id: l.id, name: l.name })) };
 }
+// The loaded layout's ID, or the one in the chart URL when the page reports none. A new, never
+// saved layout has neither.
+export const loadedId = s => s.uid || String(s.url || '').match(/\/chart\/([^/?#]+)/)?.[1];
 export const isProtected = (uid, name, protection) =>
   protection.ids.has(uid) || protection.patterns.some(p => p.test(name || ''));
-const needsPermission = s => new Error(`PROTECTED_CHART_NEEDS_PERMISSION: "${s.name}" (${s.uid}) is a protected chart. Ask the user; pass user_approved: true only after they said yes for this chart.`);
+const needsPermission = s => new Error(`PROTECTED_CHART_NEEDS_PERMISSION: "${s.name}" (${loadedId(s)}) is a protected chart. Ask the user; pass user_approved: true only after they said yes for this chart.`);
 
 // This expression only reads state. Includes hidden chart sections, not just activeChart().
 export const SNAPSHOT = `(() => {
@@ -136,7 +140,7 @@ export function validate(s, expected, { writable = true, protection, approved = 
       s.state.charts.some(c => !c.chartId || !Array.isArray(c.panes)))
     throw new Error('INCOMPLETE_LAYOUT: cannot back up all chart sections.');
   if (writable && !protection) throw new Error('PROTECTION_NOT_LOADED: no write performed.');
-  if (writable && approved !== true && isProtected(s.uid, s.name, protection)) throw needsPermission(s);
+  if (writable && approved !== true && isProtected(loadedId(s), s.name, protection)) throw needsPermission(s);
   if (expected.chart_id && s.chartId !== expected.chart_id)
     throw new Error('ACTIVE_SECTION_CHANGED: inspect the intended section again.');
   if (expected.state_hash && hash(s.state) !== expected.state_hash)
@@ -242,7 +246,7 @@ export async function protectedChartsUsingScript(scriptId, { connect, listTarget
       const r = await client.Runtime.evaluate({ expression: SNAPSHOT, returnByValue: true, awaitPromise: true });
       if (r.exceptionDetails) throw new Error(r.exceptionDetails.text);
       const s = r.result.value;
-      if (s.uid !== exclude && usesScript(s.state, scriptId) && isProtected(s.uid, s.name, protection)) found.push(`"${s.name}" (${s.uid})`);
+      if ((!exclude || loadedId(s) !== exclude) && usesScript(s.state, scriptId) && isProtected(loadedId(s), s.name, protection)) found.push(`"${s.name}" (${loadedId(s)})`);
     } catch { unreadable.push(t.url); }
     finally { if (client) await client.close().catch(() => {}); }
   }
@@ -252,12 +256,13 @@ export async function protectedChartsUsingScript(scriptId, { connect, listTarget
 // never-saved script; title null: no visible editor; error / no ids: the lookup failed.
 export const EDITOR_SCRIPT_IDS = `(async()=>{
   let title=null;
-  for(const b of document.querySelectorAll('[class*="nameButton"]')){if(b.offsetParent!==null){title=(b.textContent||'').trim();break;}}
+  for(const b of document.querySelectorAll('[data-qa-id="pine-script-title-button"], [class*="nameButton"]')){if(b.offsetParent!==null){title=(b.textContent||'').trim();break;}}
   if(!title)return {title:null,ids:[]};
-  if(/^Untitled script/i.test(title))return {title,ids:[],untitled:true};
+  // The saved list is read even for the untitled name: a saved script can be called that too.
   try{const r=await fetch('https://pine-facade.tradingview.com/pine-facade/list/?filter=saved',{credentials:'include'});
     if(!r.ok)return {title,ids:[],error:'HTTP '+r.status};
-    return {title,ids:(await r.json()).filter(s=>s.scriptName===title||s.scriptTitle===title).map(s=>s.scriptIdPart)};
+    const ids=(await r.json()).filter(s=>s.scriptName===title||s.scriptTitle===title).map(s=>s.scriptIdPart);
+    return !ids.length && new RegExp(${JSON.stringify(UNTITLED_SOURCE)},'i').test(title) ? {title,ids,untitled:true} : {title,ids};
   }catch(e){return {title,ids:[],error:String(e)};}
 })()`;
 // Light identity read used right before a checked tool runs.
@@ -302,7 +307,9 @@ export async function chartGate(name, { layout_id, user_approved }, { active, co
   if (!target) throw new Error('ACTIVE_CONNECTION_UNAVAILABLE: the active tab could not be identified; nothing was changed.');
   if (layout_id !== undefined && layout_id !== null && layout_id !== s?.uid)
     throw new Error(`LAYOUT_ID_MISMATCH: the active tab has layout ${s?.uid ?? 'unknown'} loaded, not ${layout_id}; nothing was changed.`);
-  if (s && !approved && isProtected(s.uid, s.name, protection)) throw needsPermission(s);
+  // Naming the loaded layout says which chart is meant; otherwise it must be the active tab.
+  if (layout_id === undefined || layout_id === null) await active.confirm?.();
+  if (s && !approved && isProtected(loadedId(s), s.name, protection)) throw needsPermission(s);
   let pine = null;
   if (s && PINE_SAVE_TOOLS.has(name)) {
     pine = await pineSaveScan(s, { active, connect, listTargets, root });

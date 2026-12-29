@@ -9,6 +9,7 @@ register('pane', {
       handler: () => core.list(),
     }],
     ['layout', {
+      changesChart: true,
       description: 'Set chart grid layout (s, 2h, 2v, 2x2, 4, 6, 8)',
       handler: (opts, positionals) => {
         if (!positionals[0]) throw new Error('Layout required. Usage: tv pane layout 2x2');
@@ -16,6 +17,7 @@ register('pane', {
       },
     }],
     ['focus', {
+      changesChart: true,
       description: 'Focus a specific pane by index',
       handler: (opts, positionals) => {
         if (positionals[0] === undefined) throw new Error('Index required. Usage: tv pane focus 0');
@@ -23,6 +25,7 @@ register('pane', {
       },
     }],
     ['symbol', {
+      changesChart: true,
       description: 'Set symbol on a specific pane',
       handler: (opts, positionals) => {
         if (positionals.length < 2) throw new Error('Usage: tv pane symbol 1 ES1!');

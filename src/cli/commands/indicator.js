@@ -7,6 +7,7 @@ register('indicator', {
   description: 'Indicator tools (add, remove, toggle, set, get)',
   subcommands: new Map([
     ['add', {
+      changesChart: true,
       description: 'Add an indicator to the chart',
       options: {
         inputs: { type: 'string', short: 'i', description: 'JSON input overrides' },
@@ -17,6 +18,7 @@ register('indicator', {
       },
     }],
     ['remove', {
+      changesChart: true,
       description: 'Remove an indicator by entity ID',
       handler: (opts, positionals) => {
         if (!positionals[0]) throw new Error('Entity ID required. Usage: tv indicator remove eFu1Ot');
@@ -24,6 +26,7 @@ register('indicator', {
       },
     }],
     ['toggle', {
+      changesChart: true,
       description: 'Show or hide an indicator',
       options: {
         visible: { type: 'boolean', description: 'Show (true) or hide (false)' },
@@ -36,6 +39,7 @@ register('indicator', {
       },
     }],
     ['set', {
+      changesChart: true,
       description: 'Change indicator input values',
       options: {
         inputs: { type: 'string', short: 'i', description: 'JSON input overrides, e.g. \'{"length": 50}\'' },
