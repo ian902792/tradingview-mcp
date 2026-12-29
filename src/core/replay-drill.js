@@ -144,19 +144,27 @@ async function checkPage(d) {
 }
 
 // Future days, sorted. Parse errors are replaced: they could quote the file.
-async function loadFuture(path) {
-  let rows;
+// The question bank keeps every question in one file ({questions: [{id, tv_symbol, pick_date,
+// price_factor, pick_close, pivot, stop, bars}]}) in TradingView's split-adjusted prices; `basis`
+// then replaces the question's pick-day prices. A plain list of rows has the question's own basis.
+async function loadFuture(path, q) {
+  let rows, basis = null;
   try {
-    const data = JSON.parse(await readFile(path, 'utf8'));
+    let data = JSON.parse(await readFile(path, 'utf8'));
+    if (Array.isArray(data.questions)) {
+      data = data.questions.find(x => x.id === q.id && x.pick_date === q.date && x.tv_symbol === q.symbol);
+      basis = { close: Number(data.pick_close), pivot: Number(data.pivot), stop: Number(data.stop), price_factor: data.price_factor };
+      if (![basis.close, basis.pivot, basis.stop].every(n => n > 0)) throw new Error('basis');
+    }
     rows = (Array.isArray(data) ? data : data.bars).map(r => Array.isArray(r)
       ? { date: r[0], high: r[2], low: r[3], close: r[4] } : { date: r.date ?? r.time, high: r.high, low: r.low, close: r.close });
     rows = rows.map(r => ({ high: Number(r.high), low: Number(r.low), close: Number(r.close),
       date: typeof r.date === 'number' ? new Date(r.date > 1e11 ? r.date : r.date * 1000).toISOString().slice(0, 10) : String(r.date).slice(0, 10) }));
     if (!rows.length || rows.some(r => !Number.isFinite(r.high) || !Number.isFinite(r.low) || !/^\d{4}-\d\d-\d\d$/.test(r.date))) throw new Error('rows');
   } catch {
-    throw new Error(`future_daily file missing or not in the expected format ([{"date","high","low"}]): ${path}`);
+    throw new Error(`future_daily file missing, without this question, or not in a known format: ${path}`);
   }
-  return rows.sort((a, b) => a.date.localeCompare(b.date));
+  return { rows: rows.sort((a, b) => a.date.localeCompare(b.date)), basis };
 }
 
 const localParts = (sec, timeZone) => {
@@ -421,7 +429,7 @@ export async function next({ decision, reason, wait_play, wait_seconds, _deps } 
   await saveState(d, state);
   await d.getReplayApi();
   await checkPage(d);
-  const future = (await loadFuture(state.future)).map(r => ({ date: r.date, high: r.high * state.scale, low: r.low * state.scale, close: r.close * state.scale }));
+  const future = (await loadFuture(state.future, state)).rows.map(r => ({ date: r.date, high: r.high * state.scale, low: r.low * state.scale, close: r.close * state.scale }));
   if (!(await d.run(flag('isReplayStarted')))) throw new Error('Replay is closed. Finish this question with replay_drill_finish.');
 
   // Orders the user placed while stopped are already known to them, unless bars moved since.
@@ -476,11 +484,17 @@ async function readRecords(path) {
   return text.split('\n').filter(Boolean).flatMap(line => { try { return [JSON.parse(line)]; } catch { return []; } });
 }
 
-async function question({ file, symbol, date, pivot, stop, close, future }) {
-  let q = { symbol, date, pivot, stop, close };
+// The question file holds one question, or the bank's {questions: [...]} picked by id.
+async function question({ file, id, symbol, date, pivot, stop, close, future }) {
+  let q = { id, symbol, date, pivot, stop, close };
   if (file) {
     try { q = JSON.parse(await readFile(file, 'utf8')); }
     catch (e) { throw new Error(`Question file cannot be read: ${file} (${e.code || 'not valid JSON'})`); }
+    if (Array.isArray(q.questions)) {
+      q = q.questions.find(x => x.id === id);
+      if (!q) throw new Error(`No question with id "${id}" in ${file}. Give the id (e.g. Q01).`);
+    }
+    q = { ...q, symbol: q.tv_symbol || q.symbol, date: q.pick_date || q.date };
   }
   for (const k of ['pivot', 'stop', 'close']) {
     q[k] = Number(q[k]);
@@ -499,10 +513,11 @@ export async function start({ log_path, rerun, _deps, ...input } = {}) {
     throw new Error(`Question ${previous.id} is not saved yet. Run replay_drill_finish before starting another.`);
   const q = await question(input);
   const logPath = resolve(log_path || previous?.log_path || join(d.dir, 'log.jsonl'));
-  const attempts = (await readRecords(logPath)).filter(r => r.question?.id === q.id).length;
+  const attempts = (await readRecords(logPath)).filter(r => r.question?.symbol === q.symbol && r.question?.date === q.date).length;
   if (attempts && !rerun) throw new Error(`Question ${q.id} is already recorded ${attempts} time(s). Pass rerun to do it again; the old record is kept.`);
-  const future = (await loadFuture(q.future)).filter(r => r.date > q.date);
-  if (!future.length) throw new Error('future_daily has no day after the selection date.');
+  const { rows, basis } = await loadFuture(q.future, q);
+  if (!rows.some(r => r.date > q.date)) throw new Error('future_daily has no day after the selection date.');
+  if (basis) Object.assign(q, basis); // the chart's split-adjusted prices
 
   await d.getReplayApi();
   await checkPage(d);
@@ -551,7 +566,7 @@ export async function start({ log_path, rerun, _deps, ...input } = {}) {
 
   const state = {
     status: 'active', attempt_id: `${q.id}#${attempts + 1}@${new Date(d.now()).toISOString()}`, attempt: attempts + 1,
-    id: q.id, symbol: q.symbol, date: q.date, pivot: q.pivot, stop: q.stop, close: q.close, future: q.future, log_path: logPath,
+    id: q.id, symbol: q.symbol, date: q.date, pivot: q.pivot, stop: q.stop, close: q.close, price_factor: q.price_factor ?? 1, future: q.future, log_path: logPath,
     last_action_at: d.pace.last(), day: q.date, day_complete: false, dates: [q.date], last_time: 0, fired: [], seen: [], stops: [], quiet: 0, warnings: [],
   };
 
@@ -607,7 +622,7 @@ export async function finish({ decision, reason, decisions, _deps } = {}) {
 
   const record = {
     attempt_id: state.attempt_id, attempt: state.attempt, finished_at: new Date(d.now()).toISOString(),
-    question: { id: state.id, symbol: state.symbol, date: state.date, pivot: state.pivot, stop: state.stop, close: state.close },
+    question: { id: state.id, symbol: state.symbol, date: state.date, pivot: state.pivot, stop: state.stop, close: state.close, price_factor: state.price_factor },
     days: state.dates.length - 1, stops: state.stops, account_read: live ? 'live' : 'last_stop',
     position: report?.position ?? null, trades: report?.trades ?? [], filled_orders: report?.filledOrders ?? [], performance: report?.performance ?? null,
   };

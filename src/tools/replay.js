@@ -42,7 +42,8 @@ export function registerReplayTools(server) {
   };
 
   server.tool('replay_drill_start', 'Replay drill: load one question into the "STL 重播練習" layout and open replay at the selection date. Refused when a broker is connected.', {
-    file: z.string().optional().describe('Question JSON: {symbol, date, pivot, stop, close, id?}. Instead of the separate fields.'),
+    file: z.string().optional().describe('Question bank questions.json (give id) or one question {symbol, date, pivot, stop, close, id?}. Instead of the separate fields.'),
+    id: z.string().optional().describe('Question id in the bank, e.g. Q01'),
     symbol: z.string().optional(), date: z.string().optional().describe('Selection date YYYY-MM-DD'),
     pivot: z.coerce.number().optional(), stop: z.coerce.number().optional(),
     close: z.coerce.number().optional().describe('Daily close on the selection date, for the price-basis check'),

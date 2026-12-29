@@ -17,7 +17,8 @@ register('replay', {
       changesChart: true,
       description: 'Drill: load a question and open replay at its date',
       options: {
-        file: { type: 'string', short: 'f', description: 'Question JSON {symbol,date,pivot,stop,close,id?}' },
+        file: { type: 'string', short: 'f', description: 'questions.json or one question JSON' },
+        id: { type: 'string', description: 'Question id in the bank, e.g. Q01' },
         symbol: { type: 'string' }, date: { type: 'string' }, pivot: { type: 'string' }, stop: { type: 'string' }, close: { type: 'string' },
         future: { type: 'string', description: 'future_daily.json path' },
         'log-path': { type: 'string', description: 'Record file (JSONL)' },

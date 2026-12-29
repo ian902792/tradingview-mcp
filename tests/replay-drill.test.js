@@ -136,6 +136,18 @@ describe('replay drill start', () => {
     assert.equal(t.page.started, false);
   });
 
+  it('reads the question bank and uses the split-adjusted prices from future_daily', async () => {
+    const t = await setup();
+    writeFileSync(t.file, JSON.stringify({ questions: [{ id: 'Q07', tv_symbol: 'X:ABC', pick_date: dateOf(SELECT), pivot: '220', stop: '180', close: '200' }] }));
+    const bars = [{ date: dateOf(SELECT + 1), open: 100, high: 111, low: 99, close: 100 }];
+    writeFileSync(join(dir, 'future_daily.json'), JSON.stringify({ questions: [{ id: 'Q07', tv_symbol: 'X:ABC', pick_date: dateOf(SELECT),
+      price_factor: 0.5, pick_close: 100, pivot: 110, stop: 90, bars }] }));
+    const r = await t.begin({ id: 'Q07' });
+    assert.deepEqual([r.question.pivot, r.question.stop], [110, 90]);
+    assert.doesNotMatch(JSON.stringify(r), /bars|111/);
+    await assert.rejects(() => start({ file: t.file, id: 'Q99', _deps: { ...t._deps, dir: join(dir, 'other') } }), /No question/);
+  });
+
   it('stops on a price basis mismatch', async () => {
     const t = await setup({}, { q: { close: 101 } });
     await assert.rejects(() => t.begin(), /Price basis mismatch/);

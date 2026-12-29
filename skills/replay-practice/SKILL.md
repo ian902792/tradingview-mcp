@@ -19,15 +19,17 @@ For question-by-question practice. The user places orders in TradingView's order
 
 **Needs:** the saved layout "STL 重播練習" (`1MToURvb`, left daily, right 15m) open in the active tab, and no broker connected. Opening replay disconnects a broker in that tab.
 
-**Question file:** `{"symbol":"NASDAQ:XXX","date":"YYYY-MM-DD","pivot":0,"stop":0,"close":0,"id":"optional"}`, with `future_daily.json` beside it: the following 60 trading days as `[{"date","high","low","close"}]`, on the same price basis as `close` in the question. The tools use it only to decide how far one jump may go and which days need 15m bars (without `close` they jump one day at a time). **Never open, read or show it.**
+**Question files:** the bank's `questions.json` with `future_daily.json` beside it (`~/.cache/swingtradelab-research/replay-drill/`). Pass `file` and `id` (e.g. `Q01`). For split stocks the pick-day close, pivot and stop are taken from `future_daily.json`, in TradingView's split-adjusted prices. **Never open, read or show `future_daily.json` or `answers.json`.**
 
-1. `replay_drill_start` with `file`.
+A single question `{"symbol","date","pivot","stop","close"}` also works, with `future_daily.json` as `[{"date","high","low","close"}]` on the same price basis (without `close` it jumps one day at a time).
+
+1. `replay_drill_start` with `file` and `id`.
 2. Ask for the user's decision and a one-sentence reason, then `replay_drill_next` with `decision` and `reason`.
 3. After `end`, or when the user wants the next question: `replay_drill_finish`. A new question cannot start until the record is written (default `~/.tradingview-mcp/replay-drill/log.jsonl`). A recorded question needs `rerun: true`.
 
 **Keeping requests low:** quiet days are merged into one jump, actions that reach TradingView are at least 0.5 s apart (fixed), nothing runs unless the user asks, one question at a time, and a failure stops and is reported: do not loop or retry on your own, and do not batch questions.
 
-CLI: `tv replay drill-start --file q.json`, `drill-next --decision hold --reason "..."`, `drill-finish`.
+CLI: `tv replay drill-start --file questions.json --id Q01`, `drill-next --decision hold --reason "..."`, `drill-finish`.
 
 **Events** (all events of the same bar are reported together; "day" means a daily bar):
 
