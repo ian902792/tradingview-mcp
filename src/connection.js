@@ -151,11 +151,23 @@ export const TAB_LAYOUT_NAME_JS = `function(el) {
 const ACTIVE_TAB_JS = `(function() {
   var a = document.querySelector('.tabs-container .tab.active');
   if (!a) return null;
-  var s = a.querySelector('.symbol');
-  return { id: a.id, layout: (${TAB_LAYOUT_NAME_JS})(a), symbol: s ? s.textContent.trim() : null,
-    // A chart tab has a symbol or a layout name; one of the two may be missing.
-    chart_tabs: Array.prototype.filter.call(document.querySelectorAll('.tabs-container .tab'),
-      function(t) { return !!t.querySelector('.symbol, .layout-name'); }).length };
+  var layoutName = ${TAB_LAYOUT_NAME_JS};
+  var read = function(t) {
+    var s = t.querySelector('.symbol');
+    return { layout: layoutName(t), symbol: (s && s.textContent.trim()) || null };
+  };
+  var me = read(a);
+  // A chart tab has a symbol or a layout name; one of the two may be missing.
+  var charts = Array.prototype.filter.call(document.querySelectorAll('.tabs-container .tab'),
+    function(t) { return !!t.querySelector('.symbol, .layout-name'); });
+  // Other chart tabs the tab bar cannot tell apart from the active one (a missing part matches).
+  var same = function(x, y) { return !x || !y || x === y; };
+  var twins = charts.filter(function(t) {
+    if (t === a) return false;
+    var o = read(t);
+    return same(me.layout, o.layout) && same(me.symbol, o.symbol);
+  }).length;
+  return { id: a.id, layout: me.layout, symbol: me.symbol, chart_tabs: charts.length, twins: twins };
 })()`;
 export const PAGE_TAB_JS = `(function() {
   try {
@@ -216,30 +228,30 @@ export function identifyActivePage(active, pages) {
 /**
  * Refuses when TradingView shows a chart tab as active but the connection is not provably on that
  * tab: connect() then only has a fallback page, which is fine for reading but not for changing.
- * With more than one chart tab it takes positive evidence: as many readable chart pages as the tab
- * bar has chart tabs, and exactly one matching the tab's layout name (or, without a name, its symbol). Nothing to check when the
- * tab bar cannot be read, shows at most one chart tab, or the active tab is not a chart.
+ * With more than one chart tab it takes: a layout name or symbol on the active tab, no other tab
+ * with the same ones, and exactly one readable page matching them. Other tabs need not be loaded.
+ * Nothing to check when the tab bar cannot be read or shows at most one chart tab.
  */
 export async function assertActiveTabIdentified() {
   const active = await getActiveShellTab().catch(() => null);
-  if (!active || (!active.layout && !active.symbol) || active.chart_tabs <= 1) return;
-  const pages = [];
-  let unreadable = false;
-  for (const t of (await findChartTargets()).filter(t => /tradingview\.com\/chart/i.test(t.url))) {
-    let c = null, page = null;
-    try {
-      c = await withTimeout(CDP({ host: CDP_HOST, port: CDP_PORT, target: t.id }), CONNECT_TIMEOUT, 'CDP attach');
-      page = await evalOn(c, PAGE_TAB_JS, 'Tab probe');
-    } catch { /* counted as unreadable */ }
-    finally { try { await c?.close(); } catch { /* already gone */ } }
-    if (page?.symbol) pages.push({ id: t.id, ...page });
-    else unreadable = true;
+  if (!active || active.chart_tabs <= 1) return;
+  const hits = [];
+  if ((active.layout || active.symbol) && !active.twins) {
+    for (const t of (await findChartTargets()).filter(t => /tradingview\.com\/chart/i.test(t.url))) {
+      let c = null, page = null;
+      try {
+        c = await withTimeout(CDP({ host: CDP_HOST, port: CDP_PORT, target: t.id }), CONNECT_TIMEOUT, 'CDP attach');
+        page = await evalOn(c, PAGE_TAB_JS, 'Tab probe');
+      } catch { /* not readable, so not a match */ }
+      finally { try { await c?.close(); } catch { /* already gone */ } }
+      if (page && (!active.layout || page.layout === active.layout)
+        && (!active.symbol || bareSymbol(page.symbol) === bareSymbol(active.symbol))) hits.push({ id: t.id, ...page });
+    }
   }
-  // A tab TradingView has not loaded yet has no page, and could be the active one.
-  const hit = unreadable || pages.length !== active.chart_tabs ? null : identifyActivePage(active, pages);
+  const hit = hits.length === 1 ? hits[0] : null;
   if (!hit || hit.id !== targetInfo?.id) {
     throw new Error(`ACTIVE_TAB_UNIDENTIFIED: TradingView shows "${active.layout || '(unnamed)'}"${active.symbol ? ` (${active.symbol})` : ''} as the active tab, ` +
-      `but ${hit ? 'another tab is attached' : 'no single chart page provably matches it (a tab not loaded or readable yet, or two tabs share the name and symbol)'}. Nothing was changed.`);
+      `but ${hit ? 'another tab is attached' : 'no single chart page provably matches it (not loaded or readable yet, or two tabs share the name and symbol)'}. Nothing was changed.`);
   }
 }
 

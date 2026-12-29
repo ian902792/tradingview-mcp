@@ -394,11 +394,19 @@ test('without a tab bar name only a unique symbol matches', () => {
 });
 
 /** Fake desktop with a tab bar whose active entry is `active`, and two chart pages. */
-const desktop = (active, pages) => startFakeCdp({
+const desktop = (active, pages, others = active?.chart_tabs === 1 ? [] : [{ layout: 'Elsewhere', symbol: 'ELSE' }]) => startFakeCdp({
   targets: [...Object.keys(pages).map(id => ({ id, url: `https://www.tradingview.com/chart/${id}/` })), { id: 'shell', url: 'file:///window/index.html' }],
-  respond: (e, target) => (target === 'shell' ? (e.includes('.tab.active') && active ? { id: 't', chart_tabs: 2, ...active } : null)
+  respond: (e, target) => (target === 'shell' ? (e.includes('.tab.active') && active ? tabBar(e, [active, ...others]) : null)
     : e.includes('api.layoutName') ? pages[target] : e.includes('setSymbol') ? {} : undefined),
 });
+/** Runs the real tab-bar expression over fake tabs; the first one is active. */
+function tabBar(expression, entries) {
+  const tabs = entries.map(({ layout, symbol }) => {
+    const parts = { '.layout-name': layout && { textContent: `/ ${layout}` }, '.symbol': symbol && { textContent: symbol } };
+    return { id: 't', querySelector: sel => sel.split(', ').map(k => parts[k]).find(Boolean) || null };
+  });
+  return vm.runInNewContext(expression, { document: { querySelector: () => tabs[0], querySelectorAll: () => tabs } });
+}
 const PAGES = { p1: { layout: 'IanHWorkspace', symbol: 'NASDAQ:VRSN' }, p2: { layout: 'AI 回測', symbol: 'NASDAQ:VRSN' } };
 
 test('the CLI follows the active tab when both show the same symbol', async () => {
@@ -659,12 +667,13 @@ for (const [name, args] of [['new', ['pine', 'new', 'indicator']], ['open', ['pi
 
 // ── Second review: the reported counter-examples ──
 
-for (const [name, active, pages] of [
-  ['two unnamed tabs show the same symbol', { layout: null, symbol: 'VRSN' }, PAGES],
-  ['the other chart page cannot be read', { layout: 'IanHWorkspace', symbol: 'VRSN' }, { p1: PAGES.p1, p2: null }],
+for (const [name, active, pages, others] of [
+  ['two unnamed tabs show the same symbol', { layout: null, symbol: 'VRSN' }, PAGES, [{ layout: null, symbol: 'VRSN' }]],
+  ['a same-named tab cannot be read', { layout: 'IanHWorkspace', symbol: 'VRSN' }, { p1: PAGES.p1, p2: null }, [{ layout: 'IanHWorkspace', symbol: 'VRSN' }]],
+  ['the active tab shows neither name nor symbol', { layout: null, symbol: null }, PAGES, [PAGES.p1, PAGES.p2]],
 ]) {
   test(`the CLI changes nothing when ${name}`, async () => {
-    const fake = await desktop(active, pages);
+    const fake = await desktop(active, pages, others);
     try {
       const r = await runCli(['symbol', 'AAPL'], fake.port);
       assert.match(r.stderr, /ACTIVE_TAB_UNIDENTIFIED/);
@@ -734,13 +743,14 @@ for (const [name, opts, open] of [['the empty shell', { shellOnly: true }, false
 
 // ── Third review: the reported counter-examples ──
 
-for (const [name, active, pages] of [
-  ['one of two same-named tabs has no page', { layout: 'One', symbol: 'AAPL' }, { p0: { layout: 'One', symbol: 'NASDAQ:AAPL' } }],
-  ['the active tab matches no page although the count agrees', { layout: 'Two', symbol: 'AAPL' },
+for (const [name, active, pages, others] of [
+  ['one of two same-named tabs has no page', { layout: 'One', symbol: 'AAPL' }, { p0: { layout: 'One', symbol: 'NASDAQ:AAPL' } }, [{ layout: 'One', symbol: 'AAPL' }]],
+  ['only a same-named page with another symbol is loaded', { layout: 'One', symbol: 'AAPL' }, { p0: { layout: 'One', symbol: 'NASDAQ:MSFT' } }, [{ layout: 'One', symbol: 'MSFT' }]],
+  ['the active tab matches no page', { layout: 'Two', symbol: 'AAPL' },
     { p0: { layout: 'One', symbol: 'NASDAQ:AAPL' }, p1: { layout: 'Three', symbol: 'NASDAQ:AAPL' } }],
 ]) {
   test(`the CLI changes nothing when ${name}`, async () => {
-    const fake = await desktop(active, pages);
+    const fake = await desktop(active, pages, others);
     try {
       const r = await runCli(['symbol', 'MSFT'], fake.port);
       assert.match(r.stderr, /ACTIVE_TAB_UNIDENTIFIED/);
@@ -749,15 +759,11 @@ for (const [name, active, pages] of [
   });
 }
 
-test('a chart tab without a symbol element is still counted', async () => {
-  const fake = await desktop({ layout: 'AI 回測', symbol: 'VRSN' }, PAGES);
+test('a chart tab without a symbol element is still counted and can be a twin', async () => {
+  const fake = await desktop({ layout: 'AI 回測', symbol: 'VRSN' }, PAGES, [{ layout: 'AI 回測', symbol: null }, { layout: null, symbol: null }]);
   try {
-    await runCli(['symbol', 'AAPL'], fake.port);
-    const { expression } = fake.log.find(l => l.kind === 'evaluate' && l.expression.includes('.tab.active'));
-    const tab = (...parts) => ({ id: 't', querySelector: sel => parts.find(p => sel.includes(p)) ? { textContent: '/ One' } : null });
-    const tabs = [tab('.layout-name'), tab('.layout-name', '.symbol'), tab()];
-    const got = vm.runInNewContext(expression, { document: { querySelector: () => tabs[0], querySelectorAll: () => tabs } });
-    assert.equal(got.chart_tabs, 2);
+    const r = await runCli(['symbol', 'AAPL'], fake.port);
+    assert.match(r.stderr, /ACTIVE_TAB_UNIDENTIFIED/);
   } finally { await fake.close(); }
 });
 
@@ -775,5 +781,14 @@ test('a first save whose read throws still cancels the name dialog', async () =>
     const r = await runCli(['pine', 'save', '--name', 'Desk'], fake.port);
     assert.match(r.stderr + r.stdout, /scripted read failure/);
     assert.deepEqual(page_.answers, ['cancel-name']);
+  } finally { await fake.close(); }
+});
+
+test('an unloaded other tab does not stop a change on the active one', async () => {
+  const fake = await desktop({ layout: 'IanHWorkspace', symbol: 'VRSN' }, { p1: PAGES.p1 }, [{ layout: 'AI 回測', symbol: 'VRSN' }]);
+  try {
+    const r = await runCli(['symbol', 'AAPL'], fake.port);
+    assert.doesNotMatch(r.stderr, /ACTIVE_TAB_UNIDENTIFIED/);
+    assert.ok(fake.log.some(l => l.kind === 'evaluate' && l.expression.includes('setSymbol')));
   } finally { await fake.close(); }
 });

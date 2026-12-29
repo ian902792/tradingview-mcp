@@ -35,8 +35,8 @@ This fork tracks [tradesdontlie/tradingview-mcp](https://github.com/tradesdontli
 - **Changed:** `pine compile`, `pine raw-compile`, `pine_compile` and `pine_smart_compile` are one
   function. Compile errors, or no study added or updated, are `success: false`; `studies_added`
   lists the names that appeared, for the caller to check.
-- With several chart tabs a change needs the active tab to be provably identified, and every chart
-  tab needs a loaded page: after a restart, open each tab once.
+- With several chart tabs a change needs the active tab to be provably identified: no other tab with
+  its name and symbol, and one matching page. Other tabs need not be loaded.
 - New `tv selfcheck` (read-only; exit 1 when an element is missing).
 - `npm audit fix`.
 
