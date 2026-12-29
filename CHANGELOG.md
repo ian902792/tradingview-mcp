@@ -18,7 +18,17 @@ This fork tracks [tradesdontlie/tradingview-mcp](https://github.com/tradesdontli
   same symbol are told apart. Tabs sharing name and symbol are reported `ambiguous`.
 - A command that changes a chart refuses (`ACTIVE_TAB_UNIDENTIFIED`) when TradingView's active
   chart tab cannot be matched to a page, instead of using the first chart tab. Reads still work.
-- A closed Pine editor's hidden copies no longer count as an open editor.
+- A closed Pine editor's hidden copies no longer count as an open editor. The editor is open when
+  a visible code editor and the script title button are both on screen; it opens from the toolbar
+  button or the Products menu, and a missing entry point is reported by name.
+- Pine buttons are found by `data-qa-id` inside the Pine dialog. `pine compile` waits for the
+  add/update button and its result, and fails instead of sending a keyboard shortcut.
+- Blank templates (indicator, strategy, library) are compared as whole files; any other text is
+  treated as your work, however short.
+- A saved script named like the untitled one still gets the cross-layout protection check, and a
+  tab with no loaded layout ID is matched by its `/chart/<id>` URL.
+- A single chart tab, or an unreadable tab bar, is never refused as unidentified.
+- README states the real Node.js floor, 22.12.
 - New `tv selfcheck` (read-only; exit 1 when an element is missing).
 - `npm audit fix`.
 

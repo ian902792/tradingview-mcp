@@ -38,13 +38,12 @@ export const LABELS = Object.freeze({
   untitledScript:  { en: ['Untitled script'], zhHant: ['未命名腳本'] },
   myScript:        { en: ['My script'], zhHant: ['我的腳本'] },
   myStrategy:      { en: ['My strategy'], zhHant: ['我的策略'] },
-  myLibrary:       { en: ['MyLibrary'], zhHant: [] }, // UNVERIFIED
+  myLibrary:       { en: ['MyLibrary'], zhHant: [] }, // not translated
   selectVersion:   { en: ['Select script version'], zhHant: ['選擇版本'] },
   unsavedVersion:  { en: ['Unsaved version'], zhHant: ['未儲存版本'], zhHans: ['未保存的版本'] },
-  addToChart:      { en: ['Add to chart'], zhHant: ['新增到圖表'], zhHans: ['添加至图表', '新增到图'] },
+  addToChart:      { en: ['Add to chart', 'Save and add to chart'], zhHant: ['新增到圖表'], zhHans: ['添加至图表', '新增到图'] },
   updateOnChart:   { en: ['Update on chart'], zhHant: ['圖表更新'], zhHans: ['更新到图表', '更新至图表'] },
-  saveAndAddToChart: { en: ['Save and add to chart'], zhHant: [] }, // UNVERIFIED
-  saveAndAdd:      { en: ['Save and add'], zhHant: ['儲存並新增'], zhHans: ['保存并添加'] }, // zhHant UNVERIFIED
+  saveAndAdd:      { en: ['Save and add'], zhHant: [], zhHans: ['保存并添加'] },
   save:            { en: ['Save'], zhHant: ['儲存'], zhHans: ['保存'] },
   saved:           { en: ['Saved'], zhHant: ['已儲存'], zhHans: ['已保存'] },
   publishScript:   { en: ['Publish script'], zhHant: ['發表腳本'], zhHans: ['发布脚本'] },
@@ -52,9 +51,7 @@ export const LABELS = Object.freeze({
   compileWord:     { en: ['compil'], zhHant: ['編譯'] },
 
   // Dialogs
-  openMyScript:    { en: ['Open my script'], zhHant: [] }, // UNVERIFIED (found by data-name first)
   ok:              { en: ['OK'], zhHant: ['確認'] },
-  closeMenu:       { en: ['close menu'], zhHant: [] }, // UNVERIFIED (found by data-qa-id first)
   unsavedPrompt:   { en: ['unsaved', 'save changes', 'not saved'], zhHant: ['未儲存', '是否儲存', '儲存變更'] },
   dontSave:        { en: ["Don't save", 'Don’t save', 'Dont save', 'Discard', 'Discard changes', 'No'], zhHant: ['不儲存', '捨棄', '放棄更改', '否'] },
   discardAndOpen:  { en: ['Open anyway', "Don't save", 'Don’t save', 'Discard', 'Discard changes'],
@@ -65,7 +62,7 @@ export const LABELS = Object.freeze({
   technicals:      { en: ['Technicals'], zhHant: ['技術指標', '技術'] },
   community:       { en: ['Community'], zhHant: ['社群'] },
   financials:      { en: ['Financials'], zhHant: ['財務數據', '財務'] },
-  myScripts:       { en: ['My scripts'], zhHant: [] }, // UNVERIFIED
+  myScripts:       { en: ['My scripts'], zhHant: [] }, // no translation to take it from
 });
 
 /** All spellings of the given labels, every language. */
@@ -89,8 +86,6 @@ export const menuSource = (...keys) =>
  * whole title, so a saved script whose name merely starts with it is still treated as saved.
  */
 export const UNTITLED_SOURCE = `^(?:${alternation(LABELS.untitledScript.en)}|(?:${alternation(LABELS.untitledScript.zhHant)})$)`;
-
-export const isUntitledTitle = title => new RegExp(UNTITLED_SOURCE, 'i').test(title || '');
 
 /** Default titles of TradingView's blank Pine templates. */
 export const DEFAULT_SCRIPT_TITLES = Object.freeze(words('myScript', 'myStrategy', 'myLibrary'));

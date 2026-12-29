@@ -5,7 +5,7 @@
  * never as found.
  */
 import { evaluate } from '../connection.js';
-import { words, containsSource, exactSource } from './labels.js';
+import { words, containsSource, exactSource, UNTITLED_SOURCE } from './labels.js';
 import { FIND_RUN_BUTTON, ON_SCREEN_JS } from './pine.js';
 import { WL_BUTTON_JS } from './watchlist.js';
 import { probeShell, probeLanding } from './tab.js';
@@ -19,12 +19,12 @@ export const PAGE_CHECKS = [
   { id: 'pine_open_button', feature: '開啟 Pine 編輯器',
     selectors: [...aria('pine'), '[data-name="pine-dialog-button"]', ...aria('products', 'button')] },
   { id: 'pine_title', feature: 'Pine 腳本標題與選單', container: EDITOR, closed: PINE_CLOSED,
-    selectors: ['[data-qa-id="pine-script-title-button"]', '[class*="nameButton"]'] },
+    selectors: ['[data-qa-id="pine-script-title-button"]'] },
   { id: 'pine_save_button', feature: 'Pine 儲存狀態', container: EDITOR, closed: PINE_CLOSED,
-    selectors: ['[data-qa-id="pine-script-save-button"]', '[class*="saveButton"]'] },
+    selectors: ['[data-qa-id="pine-script-save-button"]'] },
   { id: 'pine_run_button', feature: 'Pine 新增到圖表／圖表更新', container: EDITOR, closed: PINE_CLOSED, find: FIND_RUN_BUTTON },
   // Saved scripts only; an untitled script has no version selector.
-  { id: 'pine_version', feature: 'Pine 版本選單', container: EDITOR, closed: PINE_CLOSED, optional: '目前的腳本沒有版本選單（未儲存過的腳本本來就沒有）',
+  { id: 'pine_version', feature: 'Pine 版本選單', container: EDITOR, closed: PINE_CLOSED, untitledOnly: '未命名腳本本來就沒有版本選單',
     selectors: ['button', '[class*="button"]'], attr: ['data-tooltip', 'title'], pattern: containsSource('selectVersion') },
   { id: 'indicators_button', feature: '指標搜尋與新增', selectors: ['[data-name="open-indicators-dialog"]'] },
   { id: 'watchlist_button', feature: '觀察清單', find: WL_BUTTON_JS },
@@ -68,7 +68,9 @@ export const pageProbe = (checks) => `
     var api = window.TradingViewApi;
     var chartApi = false;
     try { chartApi = !!api._activeChartWidgetWV.value(); } catch (e) { /* not available */ }
-    return { lang: document.documentElement.lang || null, chart_api: chartApi, checks: out };
+    var title = all('[data-qa-id="pine-script-title-button"]').filter(onScreen)[0];
+    var untitled = !!title && new RegExp(${JSON.stringify(UNTITLED_SOURCE)}, 'i').test((title.textContent || '').trim());
+    return { lang: document.documentElement.lang || null, chart_api: chartApi, untitled: untitled, checks: out };
   })()
 `;
 
@@ -99,6 +101,7 @@ export async function selfcheck({ _deps } = {}) {
     if (got === 'closed') add(c.id, c.feature, UNKNOWN, c.closed);
     else if (got === FOUND) add(c.id, c.feature, FOUND);
     else if (c.optional) add(c.id, c.feature, UNKNOWN, c.optional);
+    else if (c.untitledOnly && page.untitled) add(c.id, c.feature, UNKNOWN, c.untitledOnly);
     else add(c.id, c.feature, MISSING);
   }
 

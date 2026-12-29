@@ -8,19 +8,25 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { startFakeCdp } from './helpers/fake-cdp.js';
-import { exactSource, containsSource, menuSource, isUntitledTitle, sectionAliases, words } from '../src/core/labels.js';
+import { exactSource, containsSource, menuSource, sectionAliases, words, UNTITLED_SOURCE } from '../src/core/labels.js';
 import {
   CLICK_PINE_BUTTON, EDITOR_STATE_JS, FIND_MONACO, ON_SCREEN_JS, FIND_RUN_BUTTON, menuItemJS, flyoutItemRectJS, assertBufferReplaceable,
+  REMEMBER_DIALOGS_JS, SAVE_DIALOG_JS, CONFIRM_SAVE_JS, UNSAVED_PROMPT_JS,
 } from '../src/core/pine.js';
 import { isNewTabTitle, matchTabs } from '../src/core/tab.js';
 import { tabMatch, identifyActivePage, TAB_LAYOUT_NAME_JS } from '../src/connection.js';
-import { EDITOR_SCRIPT_IDS } from '../src/layout-safety.js';
+import { EDITOR_SCRIPT_IDS, chartGate } from '../src/layout-safety.js';
 import { KEY_BUTTON_PATTERNS } from '../src/core/health.js';
 import { pageProbe, PAGE_CHECKS, selfcheck, languageOf } from '../src/core/selfcheck.js';
 
 const CLI = fileURLToPath(new URL('../src/cli/index.js', import.meta.url));
 const re = source => new RegExp(source, 'i');
+const stateDir = mkdtempSync(join(tmpdir(), 'tv-state-'));
+writeFileSync(join(stateDir, 'protected-layouts.json'), JSON.stringify({ layouts: [{ id: 'protected1' }] }));
 
 // A minimal element: enough of the DOM for the page expressions under test.
 function el(text = '', { attrs = {}, visible = true, onClick, className = '' } = {}) {
@@ -42,27 +48,40 @@ for (const [lang, title] of [['en', 'New tab'], ['zh-Hant', '新頁籤']]) {
   });
 }
 
+// Page for the side-toolbar path: no Pine button; the Products menu rows are
+// [data-qa-id="menu-inner"] [role="row"], and the button's class has "isOpened" while it is open.
+function toolbarPage({ products, entry, alreadyOpen = false, pineEntry = true }) {
+  const clicked = [];
+  const button = el('', { className: 'btn' });
+  button.click = () => { clicked.push('products'); button.className = button.className.includes('isOpened') ? 'btn' : 'btn isOpened'; };
+  if (alreadyOpen) button.className = 'btn isOpened';
+  const rows = [el('Pine Screener'), ...(pineEntry ? [el(entry, { onClick: () => clicked.push('editor') })] : [])];
+  const document = { querySelectorAll: sel => (sel.includes(`button[aria-label="${products}"]`) ? [button]
+    : sel === '[data-qa-id="menu-inner"] [role="row"]' && button.className.includes('isOpened') ? rows : []) };
+  return { document, clicked };
+}
+const clickPine = document => vm.runInNewContext(CLICK_PINE_BUTTON, { document, setTimeout: f => setImmediate(f) });
+
 for (const [lang, products, entry] of [['en', 'Products', 'Pine Editor'], ['zh-Hant', '產品', 'Pine編輯器']]) {
-  test(`${lang}: Pine editor opens from the Products menu when the toolbar has no Pine button`, async () => {
-    const clicked = [];
-    let menuOpen = false;
-    const productsButton = el('', { onClick: () => { menuOpen = true; clicked.push('products'); } });
-    const item = el(entry, { onClick: () => clicked.push('editor') });
-    const document = {
-      querySelector: sel => (sel.includes(`button[aria-label="${products}"]`) ? productsButton : null),
-      querySelectorAll: sel => (menuOpen && sel.includes('menuitem') ? [el('Pine Screener'), item] : []),
-    };
-    await vm.runInNewContext(CLICK_PINE_BUTTON, { document, setTimeout: f => setImmediate(f) });
-    assert.deepEqual(clicked, ['products', 'editor']);
+  test(`${lang}: Pine editor opens from the Products menu`, async () => {
+    const page_ = toolbarPage({ products, entry });
+    assert.equal(await clickPine(page_.document), 'clicked');
+    assert.deepEqual(page_.clicked, ['products', 'editor']);
+  });
+
+  test(`${lang}: an open Products menu is not clicked closed`, async () => {
+    const page_ = toolbarPage({ products, entry, alreadyOpen: true });
+    assert.equal(await clickPine(page_.document), 'clicked');
+    assert.deepEqual(page_.clicked, ['editor']);
+  });
+
+  test(`${lang}: a missing entry point is named`, async () => {
+    const page_ = toolbarPage({ products, entry, pineEntry: false });
+    assert.equal(await clickPine(page_.document), 'no-menu-entry');
+    assert.deepEqual(page_.clicked, ['products', 'products']);
+    assert.equal(clickPine({ querySelectorAll: () => [] }), 'no-button');
   });
 }
-
-test('an open Pine editor is left alone', () => {
-  let clicks = 0;
-  const document = { querySelector: () => el('', { onClick: () => clicks++ }), querySelectorAll: () => [el('')] };
-  vm.runInNewContext(CLICK_PINE_BUTTON, { document });
-  assert.equal(clicks, 0);
-});
 
 const menu = items => ({ document: { querySelectorAll: () => items } });
 for (const [lang, save, open, create, others] of [
@@ -77,6 +96,9 @@ for (const [lang, save, open, create, others] of [
     assert.deepEqual(got, [save, open]);
     assert.ok(vm.runInNewContext(menuItemJS('createNew', 'rect'), menu(rows)));
     assert.equal(re(menuSource('save')).test(lang === 'en' ? 'Save layout' : '儲存版面'), false);
+    got = [];
+    vm.runInNewContext(menuItemJS('saveScript', 'click'), menu(others.map(t => el(t, { onClick: () => got.push(t) }))));
+    assert.deepEqual(got, []);
   });
 }
 
@@ -84,24 +106,26 @@ for (const [lang, label] of [['en', 'Indicator'], ['zh-Hant', '指標']]) {
   test(`${lang}: the flyout entry is taken from the menu, not from the toolbar`, () => {
     const at = x => ({ ...el(label), getBoundingClientRect: () => ({ x, y: 0, width: 10, height: 10 }) });
     const toolbar = at(100), inMenu = at(500);
-    const document = {
-      querySelectorAll: sel => (sel === '*' ? [toolbar, inMenu] : [{ querySelectorAll: () => [inMenu] }]),
-    };
+    const document = { querySelectorAll: sel => (sel.includes('menu-inner') ? [{ querySelectorAll: () => [inMenu] }] : [toolbar, inMenu]) };
     assert.equal(vm.runInNewContext(flyoutItemRectJS('indicator'), { document }).x, 505);
   });
 }
 
 // ── Editor state ──
 
-const template = (title, extra = '') => [
-  '// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/',
-  '// © someone', '', '//@version=6',
-  `strategy("${title}", overlay=true, fill_orders_on_standard_ohlc = true)`, '',
-  'longCondition = ta.crossover(ta.sma(close, 14), ta.sma(close, 28))', 'if (longCondition)',
-  '    strategy.entry("My Long Entry Id", strategy.long)', '',
-  'shortCondition = ta.crossunder(ta.sma(close, 14), ta.sma(close, 28))', 'if (shortCondition)',
-  '    strategy.entry("My Short Entry Id", strategy.short)', extra,
-].join('\n');
+// The three blank templates as the desktop app writes them (the © line carries the account name).
+const HEADER = ['// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/', '// © someone', ''];
+const TEMPLATES = {
+  indicator: t => [...HEADER, '//@version=6', `indicator("${t}")`, 'plot(close)', ''].join('\n'),
+  strategy: t => [...HEADER, '//@version=6', `strategy("${t}", overlay=true, fill_orders_on_standard_ohlc = true)`, '',
+    'longCondition = ta.crossover(ta.sma(close, 14), ta.sma(close, 28))', 'if (longCondition)',
+    '    strategy.entry("My Long Entry Id", strategy.long)', '',
+    'shortCondition = ta.crossunder(ta.sma(close, 14), ta.sma(close, 28))', 'if (shortCondition)',
+    '    strategy.entry("My Short Entry Id", strategy.short)', ''].join('\n'),
+  library: () => [...HEADER, '//@version=6', '', '// @description TODO: add library description here', 'library("MyLibrary")', '',
+    '// @function TODO: add function description here', '// @param x TODO: add parameter x description here',
+    '// @returns TODO: add what function returns', 'export fun(float x) =>', '\t//TODO : add function body and return value here', '\tx', ''].join('\n'),
+};
 
 function editorState({ title, source, version, versionTip }) {
   const editor = { getValue: () => source, getDomNode: () => el('') };
@@ -114,28 +138,35 @@ function editorState({ title, source, version, versionTip }) {
   return vm.runInNewContext(EDITOR_STATE_JS, { document });
 }
 
-for (const [lang, untitled, mine, unsavedVersion, tip] of [
-  ['en', 'Untitled script', 'My strategy', 'Unsaved version', 'Select script version'],
-  ['zh-Hant', '未命名腳本', '我的策略', '未儲存版本', '選擇版本'],
+for (const [lang, untitled, names, unsavedVersion, tip] of [
+  ['en', 'Untitled script', { indicator: 'My script', strategy: 'My strategy' }, 'Unsaved version', 'Select script version'],
+  ['zh-Hant', '未命名腳本', { indicator: '我的腳本', strategy: '我的策略' }, '未儲存版本', '選擇版本'],
 ]) {
-  test(`${lang}: the untouched strategy template is a blank script`, () => {
-    const s = editorState({ title: untitled, source: template(mine) });
-    assert.equal(s.line_count, 14);
-    assert.deepEqual([s.is_untitled, s.pristine_template, s.unsaved], [true, true, false]);
-    assertBufferReplaceable(s, { incomingTitle: 'Other' });
-  });
+  for (const kind of ['indicator', 'strategy', 'library']) {
+    test(`${lang}: the untouched ${kind} template is a blank script`, () => {
+      for (const source of [TEMPLATES[kind](names[kind]), TEMPLATES[kind](names[kind]).replace(/\n/g, ' \r\n')]) {
+        const s = editorState({ title: untitled, source });
+        assert.deepEqual([s.is_untitled, s.pristine_template, s.unsaved], [true, true, false]);
+        assertBufferReplaceable(s, { incomingTitle: 'Other' });
+      }
+    });
+  }
 
-  test(`${lang}: an edited template is user work`, () => {
-    for (const source of [template(mine, 'plot(close)'), template(mine).replace('14), ta', '10), ta'), template('Desk Levels')]) {
+  test(`${lang}: anything else is user work, however short`, () => {
+    const { indicator, strategy } = names;
+    for (const source of [
+      `//@version=6\nindicator("${indicator}")\nplot(close)\nplot(open)`,
+      `//@version=6\nindicator("${indicator}")\nplot(high)`,
+      TEMPLATES.strategy(strategy).replace('My Long Entry Id', 'custom_long'),
+      TEMPLATES.strategy(strategy).replace('14), ta', '13), ta'),
+      TEMPLATES.strategy('Desk Levels'),
+      TEMPLATES.library().replace('\tx', '\tx * 2'),
+      '// © someone keeps notes here\n' + TEMPLATES.indicator(indicator),
+    ]) {
       const s = editorState({ title: untitled, source });
-      assert.deepEqual([s.pristine_template, s.unsaved], [false, true]);
-      assert.throws(() => assertBufferReplaceable(s, { incomingTitle: 'Other' }), /Refusing/);
+      assert.deepEqual([s.pristine_template, s.unsaved], [false, true], source);
+      assert.throws(() => assertBufferReplaceable(s, { incomingTitle: 'Incoming' }), /Refusing/);
     }
-  });
-
-  test(`${lang}: a long script with the default title is not replaceable by the same title`, () => {
-    const s = editorState({ title: untitled, source: template(mine, 'plot(close)') });
-    assert.throws(() => assertBufferReplaceable(s, { incomingTitle: mine }), /Refusing/);
   });
 
   test(`${lang}: a modified saved script reports unsaved`, () => {
@@ -143,23 +174,85 @@ for (const [lang, untitled, mine, unsavedVersion, tip] of [
     assert.deepEqual([s.version_label, s.unsaved], [unsavedVersion, true]);
   });
 
-  test(`${lang}: layout safety knows the untitled script`, async () => {
-    const context = { document: { querySelectorAll: () => [el(untitled)] }, fetch: () => { throw new Error('no lookup expected'); }, RegExp };
-    assert.equal((await vm.runInNewContext(EDITOR_SCRIPT_IDS, context)).untitled, true);
-    assert.equal(isUntitledTitle(untitled), true);
+  const scriptIds = (list) => vm.runInNewContext(EDITOR_SCRIPT_IDS, {
+    document: { querySelectorAll: () => [el(untitled)] }, fetch: async () => ({ ok: true, json: async () => list }),
+  });
+
+  test(`${lang}: layout safety: the untitled name with no saved script of that name is untitled`, async () => {
+    assert.equal((await scriptIds([{ scriptName: 'Other', scriptIdPart: 'x' }])).untitled, true);
+  });
+
+  test(`${lang}: layout safety: a saved script called like the untitled one is checked as saved`, async () => {
+    const got = await scriptIds([{ scriptName: untitled, scriptIdPart: 'saved-123' }]);
+    assert.deepEqual([got.untitled, [...got.ids]], [undefined, ['saved-123']]);
   });
 }
 
-test('a saved script whose name only starts with the Chinese untitled name stays saved', () => {
-  assert.equal(isUntitledTitle('未命名腳本研究'), false);
+test('a title that only starts with the Chinese untitled name is not untitled', () => {
+  assert.doesNotMatch('未命名腳本研究', re(UNTITLED_SOURCE));
 });
 
-for (const [lang, add, update] of [['en', 'Add to chart', 'Update on chart'], ['zh-Hant', '新增到圖表', '圖表更新']]) {
-  test(`${lang}: add-to-chart button by title or text`, () => {
-    for (const button of [el('', { attrs: { title: update } }), el(add)]) {
-      const hit = vm.runInNewContext(FIND_RUN_BUTTON, { document: { querySelectorAll: () => [el('x'), button] } });
-      assert.equal(hit.el, button);
-    }
+test('an empty loaded layout ID falls back to the chart URL for protection', async () => {
+  const gate = url => chartGate('chart_set_symbol', {}, {
+    active: { follow: async () => {}, evaluate: async () => ({ url, uid: undefined, name: 'x', state: {} }), targetId: async () => 't', pin() {}, unpin() {} },
+    root: stateDir,
+  });
+  await assert.rejects(gate('https://www.tradingview.com/chart/protected1/'), /PROTECTED_CHART_NEEDS_PERMISSION/);
+  await gate('https://www.tradingview.com/chart/');
+});
+
+// The button sits inside the Pine dialog; one data-qa-id covers add and update.
+function runPage({ button, inside = true }) {
+  const box = { ...el(''), querySelectorAll: sel => (sel.includes('add-script-to-chart') && button.qa ? [button] : sel === 'button' ? [button] : []) };
+  return { document: { querySelectorAll: sel => (sel === '[data-name="pine-dialog"]' && inside ? [box] : []) } };
+}
+
+test('the add-to-chart button is found by data-qa-id inside the Pine editor only', () => {
+  const button = { ...el(''), qa: true };
+  assert.equal(vm.runInNewContext(FIND_RUN_BUTTON, runPage({ button })).el, button);
+  assert.equal(vm.runInNewContext(FIND_RUN_BUTTON, runPage({ button, inside: false })), null);
+});
+
+for (const [lang, add, not] of [['en', 'Add to chart', 'Do not add to chart'], ['zh-Hant', '新增到圖表', '不要新增到圖表']]) {
+  test(`${lang}: older builds: the exact title inside the editor`, () => {
+    const button = el('', { attrs: { title: add } });
+    assert.equal(vm.runInNewContext(FIND_RUN_BUTTON, runPage({ button })).el, button);
+    assert.equal(vm.runInNewContext(FIND_RUN_BUTTON, runPage({ button: el('', { attrs: { title: not } }) })), null);
+  });
+}
+
+// ── Dialog clicks ──
+
+function dialog(buttons, { text = '', input = false } = {}) {
+  const clicked = [];
+  const nodes = buttons.map(b => el(b, { onClick: () => clicked.push(b) }));
+  const field = { ...el(''), focus() {}, dispatchEvent() {} };
+  return { ...el(text), clicked, matches: () => false, querySelector: () => null,
+    querySelectorAll: sel => (sel === 'button' ? nodes : input ? [field] : []) };
+}
+
+for (const [lang, ok, save, discard, ask] of [['en', 'OK', 'Save', "Don't save", 'You have unsaved changes'], ['zh-Hant', '確認', '儲存', '不儲存', '是否儲存此腳本？']]) {
+  const run = (dialogs, expression, window) => vm.runInNewContext(expression, { document: { querySelectorAll: () => dialogs }, window, Event: class {} });
+
+  test(`${lang}: saving only clicks inside the dialog the save opened`, () => {
+    const other = dialog([ok], { input: true }), pine = dialog([save], { input: true });
+    const window = {};
+    run([other], REMEMBER_DIALOGS_JS, window);
+    assert.equal(run([other], SAVE_DIALOG_JS(), window), 'none');
+    assert.equal(run([other, dialog([ok], { input: true })], SAVE_DIALOG_JS(), window), 'unidentified');
+    assert.equal(run([other, pine], SAVE_DIALOG_JS(), window), 'ready');
+    assert.equal(run([other, pine], CONFIRM_SAVE_JS, window), true);
+    assert.deepEqual([other.clicked, pine.clicked], [[], [save]]);
+  });
+
+  test(`${lang}: discarding only clicks inside the new unsaved-changes dialog`, () => {
+    const other = dialog([discard], { text: ask }), prompt = dialog([discard], { text: ask });
+    const window = {};
+    run([other], REMEMBER_DIALOGS_JS, window);
+    assert.equal(run([other], UNSAVED_PROMPT_JS(true), window), null);
+    assert.equal(run([other, prompt], UNSAVED_PROMPT_JS(false), window), 'found');
+    assert.equal(run([other, prompt], UNSAVED_PROMPT_JS(true), window), 'discarded');
+    assert.deepEqual([other.clicked, prompt.clicked], [[], [discard]]);
   });
 }
 
@@ -192,40 +285,56 @@ for (const [lang, c] of Object.entries({
 
 // ── A closed Pine editor's leftover copies ──
 
-// As seen on the desktop app with the editor closed: one copy without any box inside the dialog,
-// and Monaco's overlay container, zero-sized, under #overlap-manager-root.
-function ghostPage({ open = false, productsClicks = [] } = {}) {
+// As on the desktop app: closed, one copy has no box and Monaco's overlay container is zero-sized;
+// open, the real editor is in [data-name="pine-dialog"] inside #overlap-manager-root. The old
+// bottom bar opens a shell: a visible Monaco without a script title.
+function ghostPage({ open = false, shellOnly = false, clicks = [] } = {}) {
+  const inRoot = s => (s === '#overlap-manager-root' ? {} : null);
   const hidden = el('', { visible: false });
-  const overlay = { ...el(''), getBoundingClientRect: () => ({ width: 0, height: 0 }), getClientRects: () => [{}], closest: s => (s === '#overlap-manager-root' ? {} : null) };
-  const real = el('');
-  const editors = [hidden, overlay, ...(open ? [real] : [])];
-  const env = { editor: { getEditors: () => (open ? [{ getDomNode: () => real }] : [{ getDomNode: () => hidden }]) } };
+  const overlay = { ...el(''), getBoundingClientRect: () => ({ width: 0, height: 0 }), closest: inRoot };
+  const real = { ...el(''), closest: inRoot };
+  const editors = [hidden, overlay, ...(open || shellOnly ? [real] : [])];
+  const env = { editor: { getEditors: () => [{ getDomNode: () => (open || shellOnly ? real : hidden) }] } };
   for (const e of editors) e.__reactFiber$x = { memoizedProps: { value: { monacoEnv: env } } };
-  const button = el('', { onClick: () => productsClicks.push('pine') });
-  return { document: { querySelector: s => (s.includes('"Pine"') ? button : null), querySelectorAll: s => (s.includes('monaco-editor') ? editors : []) } };
+  const button = el('', { onClick: () => clicks.push('pine') });
+  return { document: { querySelector: () => null, querySelectorAll: s => (s.includes('monaco-editor') ? editors
+    : s === '[aria-label="Pine"]' ? [button] : s.includes('pine-script-title-button') && open ? [el('x')] : []) } };
 }
 
 test('a closed editor with leftover copies is not on screen, so it gets opened', () => {
   const clicks = [];
-  const page_ = ghostPage({ productsClicks: clicks });
+  const page_ = ghostPage({ clicks });
   assert.equal(vm.runInNewContext(FIND_MONACO, page_).onScreen, false);
-  vm.runInNewContext(CLICK_PINE_BUTTON, page_);
+  assert.equal(vm.runInNewContext(CLICK_PINE_BUTTON, page_), 'clicked');
   assert.deepEqual(clicks, ['pine']);
   assert.equal(page_.document.querySelectorAll('.monaco-editor').some(vm.runInNewContext(`(${ON_SCREEN_JS})`)), false);
 });
 
-test('an open editor beside the leftovers is found and not clicked closed', () => {
+test('an open editor inside #overlap-manager-root counts and is not clicked closed', () => {
   const clicks = [];
-  const page_ = ghostPage({ open: true, productsClicks: clicks });
+  const page_ = ghostPage({ open: true, clicks });
   assert.equal(vm.runInNewContext(FIND_MONACO, page_).onScreen, true);
-  vm.runInNewContext(CLICK_PINE_BUTTON, page_);
+  assert.equal(vm.runInNewContext(CLICK_PINE_BUTTON, page_), 'open');
   assert.deepEqual(clicks, []);
+});
+
+test('the empty shell without a script title is not an open editor', () => {
+  assert.equal(vm.runInNewContext(CLICK_PINE_BUTTON, ghostPage({ shellOnly: true })), 'clicked');
 });
 
 test('selfcheck reports the Pine checks as unknown with only leftover copies', () => {
   const { document } = ghostPage();
   const got = vm.runInNewContext(pageProbe(PAGE_CHECKS), { document: { ...document, documentElement: { lang: 'zh-TW' } }, window: {} });
   for (const id of ['pine_title', 'pine_save_button', 'pine_run_button', 'pine_version']) assert.equal(got.checks[id], 'closed', id);
+});
+
+test('selfcheck: only an untitled script may lack the version selector', async () => {
+  for (const [untitled, status] of [[true, 'unknown'], [false, 'missing']]) {
+    const page_ = { ...allFound(), untitled };
+    page_.checks.pine_version = 'missing';
+    const r = await selfcheck({ _deps: { evaluate: async () => page_, probeShell: shell, probeLanding: noLanding } });
+    assert.equal(r.checks.find(c => c.id === 'pine_version').status, status);
+  }
 });
 
 test('selfcheck: a missing fullscreen button is unknown, not missing', async () => {
@@ -283,7 +392,7 @@ test('without a tab bar name only a unique symbol matches', () => {
 /** Fake desktop with a tab bar whose active entry is `active`, and two chart pages. */
 const desktop = (active, pages) => startFakeCdp({
   targets: [...Object.keys(pages).map(id => ({ id, url: `https://www.tradingview.com/chart/${id}/` })), { id: 'shell', url: 'file:///window/index.html' }],
-  respond: (e, target) => (target === 'shell' ? (e.includes('.tab.active') ? { id: 't', ...active } : null)
+  respond: (e, target) => (target === 'shell' ? (e.includes('.tab.active') && active ? { id: 't', chart_tabs: 2, ...active } : null)
     : e.includes('api.layoutName') ? pages[target] : e.includes('setSymbol') ? {} : undefined),
 });
 const PAGES = { p1: { layout: 'IanHWorkspace', symbol: 'NASDAQ:VRSN' }, p2: { layout: 'AI 回測', symbol: 'NASDAQ:VRSN' } };
@@ -391,3 +500,74 @@ for (const [name, status, code] of [['all found', 'found', 0], ['one missing', '
     } finally { await fake.close(); }
   });
 }
+
+// STL runs `symbol` and `alert create` every morning: the active-tab check must not get in the way.
+for (const [name, active, pages] of [
+  ['only one chart tab, even with a name no page has', { layout: 'Not loaded', symbol: 'VRSN', chart_tabs: 1 }, { p1: PAGES.p1 }],
+  ['the tab bar cannot be read', null, PAGES],
+  ['the tab bar shows no layout name yet', { layout: null, symbol: 'VRSN' }, PAGES],
+]) {
+  test(`the CLI is not blocked when ${name}`, async () => {
+    const fake = await desktop(active, pages);
+    try {
+      const r = await runCli(['symbol', 'AAPL'], fake.port);
+      assert.doesNotMatch(r.stderr, /ACTIVE_TAB_UNIDENTIFIED/);
+      assert.ok(fake.log.some(l => l.kind === 'evaluate' && l.expression.includes('setSymbol')));
+    } finally { await fake.close(); }
+  });
+}
+
+test('alert create is never held up by the active-tab check', async () => {
+  const fake = await desktop({ layout: 'Not loaded', symbol: 'VRSN' }, PAGES);
+  try {
+    const r = await runCli(['alert', 'create', '--price', '1', '--condition', 'crossing'], fake.port);
+    assert.doesNotMatch(r.stderr, /ACTIVE_TAB_UNIDENTIFIED/);
+    assert.ok(fake.log.some(l => l.kind === 'evaluate' && l.expression.includes('create_alert')));
+  } finally { await fake.close(); }
+});
+
+// ── Pine editor commands against a fake page ──
+
+/** `page` answers the expressions `pine compile` sends; `studies` is consumed one per read. */
+const pineFake = ({ button = 'Add to chart', studies = [[]], way = 'no-button', ready = true } = {}) => startFakeCdp({
+  respond: (e) => {
+    if (e.includes('found.el.click')) return button;
+    if (e.includes('sig: JSON.stringify')) return studies.length > 1 ? studies.shift() : studies[0];
+    if (e.includes('pristine_template')) return { script_title: 'Mine' };
+    if (e.includes('getModelMarkers')) return [];
+    if (e.includes('return !!(m && m.onScreen)')) return ready;
+    if (e.includes("return 'no-button'")) return way;
+    if (e.includes('activateScriptEditorTab')) return false;
+    return undefined;
+  },
+});
+
+test('compile reports an updated study even though the count does not change', async () => {
+  const fake = await pineFake({ studies: [[{ id: 'a', name: 'Mine', sig: '1' }], [{ id: 'a', name: 'Mine', sig: '2' }]] });
+  try {
+    const r = await runCli(['pine', 'compile'], fake.port);
+    const out = JSON.parse(r.stdout);
+    assert.deepEqual([out.success, out.study_added, out.study_updated], [true, false, true]);
+  } finally { await fake.close(); }
+});
+
+test('compile fails, without a keyboard shortcut, when the button never appears', async () => {
+  const fake = await pineFake({ button: null });
+  try {
+    const r = await runCli(['pine', 'compile'], fake.port);
+    const out = JSON.parse(r.stdout);
+    assert.deepEqual([out.success, out.button_clicked], [false, null]);
+    assert.match(out.error, /did not appear/);
+    assert.equal(fake.log.some(l => l.kind === 'cdp' && l.method.startsWith('Input.')), false);
+  } finally { await fake.close(); }
+});
+
+test('with no way to open the Pine editor the error names what is missing, at once', async () => {
+  const fake = await pineFake({ ready: false });
+  try {
+    const started = Date.now();
+    const r = await runCli(['pine', 'state'], fake.port);
+    assert.match(r.stderr, /neither the Pine button nor the Products button/);
+    assert.ok(Date.now() - started < 8000);
+  } finally { await fake.close(); }
+});

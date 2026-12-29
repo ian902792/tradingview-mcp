@@ -142,7 +142,8 @@ const ACTIVE_TAB_JS = `(function() {
   var a = document.querySelector('.tabs-container .tab.active');
   if (!a) return null;
   var s = a.querySelector('.symbol');
-  return { id: a.id, layout: (${TAB_LAYOUT_NAME_JS})(a), symbol: s ? s.textContent.trim() : null };
+  return { id: a.id, layout: (${TAB_LAYOUT_NAME_JS})(a), symbol: s ? s.textContent.trim() : null,
+    chart_tabs: document.querySelectorAll('.tabs-container .tab .symbol').length };
 })()`;
 export const PAGE_TAB_JS = `(function() {
   try {
@@ -202,11 +203,12 @@ export function identifyActivePage(active, pages) {
 /**
  * Refuses when TradingView shows a chart tab as active but the connection is not provably on that
  * tab: connect() then only has a fallback page, which is fine for reading but not for changing.
- * Nothing to check without a tab bar, or when the active tab is not a chart (no name, no symbol).
+ * Nothing to check when the tab bar cannot be read, shows at most one chart tab, or the active tab
+ * has no layout name (not a chart, an unnamed layout, or right after TradingView starts).
  */
 export async function assertActiveTabIdentified() {
   const active = await getActiveShellTab().catch(() => null);
-  if (!active || (!active.layout && !active.symbol)) return;
+  if (!active?.layout || active.chart_tabs <= 1) return;
   const pages = [];
   for (const t of (await findChartTargets()).filter(t => /tradingview\.com\/chart/i.test(t.url))) {
     let c = null;
@@ -219,7 +221,7 @@ export async function assertActiveTabIdentified() {
   }
   const hit = identifyActivePage(active, pages);
   if (!hit || hit.id !== targetInfo?.id) {
-    throw new Error(`ACTIVE_TAB_UNIDENTIFIED: TradingView shows "${active.layout || active.symbol}"${active.layout && active.symbol ? ` (${active.symbol})` : ''} as the active tab, ` +
+    throw new Error(`ACTIVE_TAB_UNIDENTIFIED: TradingView shows "${active.layout}"${active.symbol ? ` (${active.symbol})` : ''} as the active tab, ` +
       `but ${hit ? 'another tab is attached' : 'no single chart page matches it (not loaded yet, or two tabs share the name and symbol)'}. Nothing was changed.`);
   }
 }

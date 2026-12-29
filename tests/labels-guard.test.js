@@ -51,6 +51,9 @@ const ALLOWED = [
   ['core/pine.js', 'error|warning|info', 'CSS class names of console rows'],
   ['core/pine.js', '/error/i', 'CSS class name of a console row'],
   ['core/pine.js', '/warn/i', 'CSS class name of a console row'],
+  ['core/pine.js', 'RUN_BUTTON_SVG_PREFIX', 'SVG path of the add-to-chart icon'],
+  ['core/pine.js', 'MyLibrary', 'source of the blank library template, the same in every language'],
+  ['core/pine.js', 'Mozilla Public License', 'licence comment in Pine source'],
   ['core/selfcheck.js', 'zh[-_]', 'matches the page language code'],
 ];
 

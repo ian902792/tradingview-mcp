@@ -30,11 +30,12 @@ test('new-tab click selects the button rather than its inert container', () => {
 import { CLICK_PINE_BUTTON } from '../src/core/pine.js';
 test('opening Pine does not toggle an already visible editor closed', () => {
  let clicks=0;
- const button={click:()=>clicks++};
- const document={querySelector:()=>button,querySelectorAll:()=>[{getBoundingClientRect:()=>({width:10,height:10})}]};
+ const box={getBoundingClientRect:()=>({width:10,height:10})};
+ const button={...box,click:()=>clicks++};
+ const document={querySelectorAll:selector=>selector==='[aria-label="Pine"]'?[button]:[box]};
  vm.runInNewContext(CLICK_PINE_BUTTON,{document});
  assert.equal(clicks,0);
- document.querySelectorAll=()=>[];
+ document.querySelectorAll=selector=>selector==='[aria-label="Pine"]'?[button]:[];
  vm.runInNewContext(CLICK_PINE_BUTTON,{document});
  assert.equal(clicks,1);
 });

@@ -3,7 +3,7 @@
  */
 import { evaluate, evaluateAsync, getClient } from '../connection.js';
 import { words, exactSource } from './labels.js';
-import { ON_SCREEN_JS } from './pine.js';
+import { ON_SCREEN_JS, ensurePineEditorOpen } from './pine.js';
 
 export async function click({ by, value }) {
   const escaped = JSON.stringify(value);
@@ -32,6 +32,15 @@ export async function click({ by, value }) {
 
 export async function openPanel({ panel, action }) {
   const isBottomPanel = panel === 'pine-editor' || panel === 'strategy-tester';
+  // The Pine editor opens as its pine tools open it: the bottom bar alone gives an empty shell on
+  // current builds.
+  if (panel === 'pine-editor' && action !== 'close') {
+    const wasOpen = await evaluate(`[...document.querySelectorAll('.monaco-editor.pine-editor-monaco')].some(${ON_SCREEN_JS})`);
+    if (action === 'open' || !wasOpen) {
+      await ensurePineEditorOpen();
+      return { success: true, panel, action, was_open: !!wasOpen, performed: 'opened' };
+    }
+  }
   if (isBottomPanel) {
     // The bottom bar's registered widget name for the Pine editor is
     // 'scripteditor' (see bwb._getWidgetConfigByNames) — 'pine-editor' is
@@ -50,12 +59,8 @@ export async function openPanel({ panel, action }) {
         if (panel === 'pine-editor') isOpen = [...document.querySelectorAll('.monaco-editor.pine-editor-monaco')].some(${ON_SCREEN_JS});
         if (panel === 'strategy-tester') { var stratPanel = document.querySelector('[data-name="backtesting"]') || document.querySelector('[class*="strategyReport"]'); isOpen = isOpen && !!(stratPanel && stratPanel.offsetParent); }
         var performed = 'none';
-        if (action === 'open' || (action === 'toggle' && !isOpen)) {
-          // activateScriptEditorTab() silently no-ops while the widget is not
-          // in the bar's enabled list (the state after the user closes the
-          // panel), so enable + show first and only then activate the tab.
-          if (panel === 'pine-editor') { if (typeof bwb.setWidgetAvailability === 'function') bwb.setWidgetAvailability(widgetName, true); if (typeof bwb.showWidget === 'function') bwb.showWidget(widgetName); if (typeof bwb.activateScriptEditorTab === 'function') bwb.activateScriptEditorTab(); }
-          else { if (typeof bwb.showWidget === 'function') bwb.showWidget(widgetName); }
+        if (panel !== 'pine-editor' && (action === 'open' || (action === 'toggle' && !isOpen))) {
+          if (typeof bwb.showWidget === 'function') bwb.showWidget(widgetName);
           performed = 'opened';
         } else if (action === 'close' || (action === 'toggle' && isOpen)) {
           // hideWidget(name) was removed in newer TradingView builds; fall back to

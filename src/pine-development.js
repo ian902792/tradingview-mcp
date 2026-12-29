@@ -14,7 +14,8 @@ import { words } from './core/labels.js';
 // editor when none is on screen; these tools refuse that case (null) instead of acting on it.
 export const EDITOR = `(()=>{const m=${FIND_MONACO.trim()};
  const d=m&&m.editor.getDomNode&&m.editor.getDomNode();
- return (${ON_SCREEN_JS})(d)?m:null;
+ const onScreen=${ON_SCREEN_JS};
+ return onScreen(d)&&[...document.querySelectorAll('[data-qa-id="pine-script-title-button"]')].some(onScreen)?m:null;
 })()`;
 export const EDITOR_STATE = `(()=>{const m=${EDITOR};if(!m)return null;
  const model=m.editor.getModel();return {source:m.editor.getValue(),
@@ -151,10 +152,9 @@ export function registerPineDevelopment(server,{z,connect,listTargets,root=ROOT,
     await backup(root,s,'pine_development_inspect');
     if(!await run(EDITOR_STATE)){
      // Same open sequence as core/pine.js ensurePineEditorOpen, inside the identity check.
-     await run(guardedExpression(s,`${OPEN_EDITOR};await ${CLICK_PINE_BUTTON};`));
+     await run(guardedExpression(s,`const way=await ${CLICK_PINE_BUTTON};if(way==='no-button'||way==='no-menu-entry')${OPEN_EDITOR};`));
     }
-    // Up to 30s: the first open after TradingView starts can take well over 10s (9dd3d15).
-    let editor;for(let i=0;i<100;i++){editor=await run(EDITOR_STATE);if(editor)break;await delay(300);}
+    let editor;for(let i=0;i<34;i++){editor=await run(EDITOR_STATE);if(editor)break;await delay(300);}
     const final=await run(SNAPSHOT);validate(final,args,{protection:prot,approved:args.user_approved===true});
     const scripts=await run(`fetch('https://pine-facade.tradingview.com/pine-facade/list/?filter=saved',{credentials:'include'}).then(r=>r.json()).then(a=>a.map(s=>({id:s.scriptIdPart,name:s.scriptName,title:s.scriptTitle,version:s.version})))`);
     return ok({target_id:args.target_id,layout_id:final.uid,chart_id:final.chartId,state_hash:hash(final.state),
