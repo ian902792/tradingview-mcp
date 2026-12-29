@@ -33,16 +33,16 @@ function makePage({ ranges = {}, broker = null, layout = DRILL_LAYOUT_ID } = {})
     }
   }
   const p = {
-    cursor: -1, calls: [], sent: [], clock: () => 0, startSubs: [], on: false,
+    cursor: -1, old: -1, lag: [0, 0], stale: [0, 0], calls: [], sent: [], clock: () => 0, startSubs: [], on: false,
     get started() { return this.on; }, set started(v) { this.on = v; for (const f of [...this.startSubs]) f(v); }, autoplay: false, subs: [], jumps: [], stuck: 0, onJump: null,
     report: { position: { qty: 0, price: null }, activeOrders: [], filledOrders: [], trades: [], performance: { all: {} } },
     symbols: ['X:OLD', 'X:OLD'], resolutions: ['1D', '15'], layout, broker,
   };
-  const shown = () => m15.slice(0, p.cursor + 1);
-  const daily = () => {
+  const shown = (at = p.cursor) => m15.slice(0, at + 1);
+  const daily = at => {
     const out = [];
     for (let i = 0; i < SELECT - 1; i++) out.push([OPEN + i * DAY, 100, 101, 99, 100]);
-    for (const b of shown()) {
+    for (const b of shown(at)) {
       const last = out.at(-1);
       if (last[0] === OPEN + b.day * DAY) { last[2] = Math.max(last[2], b.v[2]); last[3] = Math.min(last[3], b.v[3]); last[4] = b.v[4]; }
       else out.push([OPEN + b.day * DAY, ...b.v.slice(1)]);
@@ -54,14 +54,24 @@ function makePage({ ranges = {}, broker = null, layout = DRILL_LAYOUT_ID } = {})
     symbol: () => p.symbols[i], resolution: () => p.resolutions[i],
     setSymbol: s => { p.sent.push(p.clock()); p.symbols[i] = s; }, setResolution: r => { p.sent.push(p.clock()); p.resolutions[i] = r; },
     symbolExt: () => ({ timezone: 'UTC', session: '1430-2100' }),
-    _chartWidget: { model: () => ({ model: () => ({ mainSeries: () => ({ bars: () => series(i === 0 ? daily() : shown().map(b => b.v)) }) }) }) },
+    _chartWidget: { model: () => ({ model: () => ({ mainSeries: () => ({ bars: () => {
+      const at = p.stale[i] > 0 && p.stale[i]-- ? p.old : p.cursor;
+      return series(i === 0 ? daily(at) : shown(at).map(b => b.v));
+    } }) }) }) },
   });
   const watched = get => ({ value: get, subscribe: f => p.subs.push(f), unsubscribe: f => { p.subs = p.subs.filter(x => x !== f); } });
   const replay = {
     isReplayAvailable: () => true, showReplayToolbar() {},
     isReplayStarted: () => ({ value: () => p.started, subscribe: f => p.startSubs.push(f), unsubscribe: f => { p.startSubs = p.startSubs.filter(x => x !== f); } }), currentDate: () => (p.started ? m15[p.cursor].v[0] : null),
     isAutoplayStarted: () => watched(() => p.autoplay), toggleAutoplay: () => { p.autoplay = !p.autoplay; },
-    async selectDate() { p.sent.push(p.clock()); p.started = true; p.cursor = 2 * PER_DAY - 1; },
+    async selectDate(ms) {
+      p.sent.push(p.clock());
+      // Open replay keeps the old bars for `lag` reads of each chart.
+      if (p.started) p.old = p.cursor;
+      p.stale = p.started ? [...p.lag] : [0, 0];
+      p.started = true;
+      p.cursor = m15.findLastIndex(b => b.v[0] <= ms / 1000);
+    },
     async doJump(n) {
       p.sent.push(p.clock());
       p.jumps.push(n);
@@ -172,6 +182,42 @@ describe('replay drill start', () => {
     assert.deepEqual([r.question.pivot, r.question.stop], [110, 90]);
     assert.doesNotMatch(JSON.stringify(r), /bars|111/);
     await assert.rejects(() => start({ file: t.file, id: 'Q99', _deps: { ...t._deps, dir: join(dir, 'other') } }), /No question/);
+  });
+
+  it('waits for both charts to leave the previous question, moving back or forward', async () => {
+    for (const [from, lag] of [[11 * PER_DAY - 1, [2, 7]], [11 * PER_DAY - 1, [7, 2]], [PER_DAY - 1, [2, 7]], [PER_DAY - 1, [7, 2]]]) {
+      rmSync(join(dir, 'drill'), { recursive: true, force: true });
+      const t = await setup();
+      Object.assign(t.page, { started: true, cursor: from, lag });
+      const r = await t.begin();
+      assert.equal(r.date, dateOf(SELECT));
+      assert.equal(t.page.cursor, 2 * PER_DAY - 1);
+      assert.deepEqual(t.page.jumps, []);
+      assert.deepEqual(t.page.stale, [0, 0]);
+    }
+  });
+
+  it('fails without any jump when a chart never reaches the selection date', async () => {
+    for (const lag of [[0, 1e6], [1e6, 0]]) {
+      const t = await setup();
+      Object.assign(t.page, { started: true, cursor: 11 * PER_DAY - 1, lag });
+      await assert.rejects(() => t.begin(), /did not reach the selection date/);
+      assert.deepEqual(t.page.jumps, []);
+    }
+  });
+
+  it('takes a decision on the selection day, recorded as stop 0', async () => {
+    const t = await setup({ ranges: { 1: { high: 111 } } });
+    const log = join(dir, 'log.jsonl');
+    assert.equal((await t.begin({ log_path: log })).stop_number, 0);
+    assert.equal((await t.next({ decision: 'take', reason: 'tight base' })).stop_number, 1);
+    const done = await finish({ _deps: t._deps });
+    assert.deepEqual(done.without_decision, [1]);
+    assert.equal(done.stops, 1);
+    const [first] = JSON.parse(readFileSync(log, 'utf8')).stops;
+    assert.deepEqual([first.stop, first.events[0].type, first.decision, first.reason], [0, 'selection_day', 'take', 'tight base']);
+    await t.begin({ rerun: true });
+    assert.deepEqual((await finish({ _deps: t._deps })).without_decision, [0]);
   });
 
   it('stops on a price basis mismatch', async () => {
@@ -323,8 +369,8 @@ describe('replay drill finish', () => {
     const done = await finish({ decision: 'buy', reason: 'breakout', _deps: t._deps });
     assert.equal(done.stops, 1);
     const record = JSON.parse(readFileSync(log, 'utf8'));
-    assert.equal(record.stops[0].decision, 'buy');
-    assert.equal(record.stops[0].reason, 'breakout');
+    assert.equal(record.stops[1].decision, 'buy');
+    assert.equal(record.stops[1].reason, 'breakout');
     t.page.started = false;
     await assert.rejects(() => t.begin(), /already recorded/);
     assert.equal((await t.begin({ rerun: true })).attempt, 2);

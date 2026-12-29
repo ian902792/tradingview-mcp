@@ -24,7 +24,7 @@ For question-by-question practice. The user places orders in TradingView's order
 A single question `{"symbol","date","pivot","stop","close"}` also works, with `future_daily.json` as `[{"date","high","low","close"}]` on the same price basis (without `close` it jumps one day at a time).
 
 1. `replay_drill_start` with `file` and `id`.
-2. Ask for the user's decision and a one-sentence reason, then `replay_drill_next` with `decision` and `reason`.
+2. The selection day is stop 0: whether to take this one at all is the most important decision. Ask for the user's decision and a one-sentence reason, then `replay_drill_next` with `decision` and `reason`.
 3. After `end`, or when the user wants the next question: `replay_drill_finish`. A new question cannot start until the record is written (default `~/.tradingview-mcp/replay-drill/log.jsonl`). A recorded question needs `rerun: true`.
 
 **Saving:** `replay_drill_finish` only reads the account of the replay the question was started in (same tab, not reloaded, same symbol, still open). Otherwise it fails and the question stays open. `incomplete: true` records just what the last stop saw, marked incomplete: use it only after the user agrees. A new question is refused while the open replay account holds unrecorded trades or orders.

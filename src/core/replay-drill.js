@@ -494,9 +494,10 @@ async function stopAt(d, state, events, snap, report, extra) {
   if (events.some(e => e.type === 'end')) state.ended = true;
   if ((report?.trades || []).some(t => t.e.tp !== 'le'))
     events.push({ type: 'unsupported_short', note: 'Only long trades are supported.' });
-  state.stops.push({ stop: state.stops.length + 1, date: state.day, time: state.last_time, events, position: report?.position ?? null, decision: null, reason: null });
+  const number = (state.stops.at(-1)?.stop ?? 0) + 1;
+  state.stops.push({ stop: number, date: state.day, time: state.last_time, events, position: report?.position ?? null, decision: null, reason: null });
   await saveState(d, state);
-  const out = result(state, events, snap, report, { stop_number: state.stops.length, ...extra });
+  const out = result(state, events, snap, report, { stop_number: number, ...extra });
   state.warnings = [];
   await saveState(d, state);
   return out;
@@ -504,7 +505,7 @@ async function stopAt(d, state, events, snap, report, extra) {
 
 function note(state, number, decision, reason) {
   if (decision === undefined && reason === undefined) return;
-  const stop = state.stops[number - 1];
+  const stop = state.stops.find(s => s.stop === number);
   if (!stop) throw new Error(`There is no stop number ${number} to attach a decision to.`);
   if (decision !== undefined) stop.decision = decision;
   if (reason !== undefined) stop.reason = reason;
@@ -518,7 +519,7 @@ export async function next({ _deps, ...options } = {}) {
 async function runNext(d, { decision, reason, wait_play, wait_seconds }) {
   const state = await activeState(d);
   if (state.ended) throw new Error('This question has ended (60 days). Use replay_drill_finish.');
-  note(state, state.stops.length, decision, reason);
+  note(state, state.stops.at(-1)?.stop, decision, reason);
   await saveState(d, state);
   await d.getReplayApi();
   await guarded(d, 'true');
@@ -658,16 +659,23 @@ async function runStart(d, { log_path, rerun, ...input }) {
   const select = () => act(d, `(${API}._replayApi.selectDate(${at}), true)`);
   await guarded(d, `(${API}._replayApi.showReplayToolbar(), true)`);
   await select();
-  let ready = false, reselected = false;
-  for (let i = 0; i < 60 && !ready; i++) {
+  // Replay that was already open keeps showing the previous question's bars for a while, and the
+  // two charts change at different times: ready only when both end on the selection date (the 15m
+  // one may still be mid-day). Nothing is jumped before that.
+  let ready = false, reselected = false, snap, seen = 'no bars';
+  const day = b => (b ? localParts(b[0], snap.timezone).date : 'no bar');
+  for (let i = 0; i < 80 && !ready; i++) {
     await d.sleep(250);
     const dialog = await guarded(d, dialogJs(verified));
     if (dialog === 'resume_closed') continue;
     // Cancelling the date picker drops the selection, so it is sent again, once.
     if (dialog === 'date_cancelled' && !reselected) { reselected = true; await select(); continue; }
-    ready = await d.run(`(function(){ ${UNWRAP} var r = ${API}._replayApi; return !!f(r.isReplayStarted()) && f(r.currentDate()) != null; })()`);
+    if (!(await d.run(`(function(){ ${UNWRAP} var r = ${API}._replayApi; return !!f(r.isReplayStarted()) && f(r.currentDate()) != null; })()`))) continue;
+    snap = await d.run(snapshotJs(0));
+    seen = `daily at ${day(snap.daily.at(-1))}, 15m at ${day(snap.m15.at(-1))}`;
+    ready = day(snap.daily.at(-1)) === q.date && day(snap.m15.at(-1)) === q.date;
   }
-  if (!ready) throw new Error('Replay did not start at the selection date. Check the chart for an open dialog.');
+  if (!ready) throw new Error(`Replay did not reach the selection date ${q.date} (${seen}). Nothing was jumped; check the chart for an open dialog.`);
 
   const state = {
     status: 'active', attempt_id: `${q.id}#${attempts + 1}@${new Date(d.now()).toISOString()}`, attempt: attempts + 1,
@@ -675,24 +683,16 @@ async function runStart(d, { log_path, rerun, ...input }) {
     bar_times: [], day: q.date, day_complete: false, dates: [q.date], last_time: 0, fired: [], seen: [], stops: [], quiet: 0, warnings: [],
   };
 
-  // Wait for both series, then finish the selection day if the 15m chart is not at its close.
-  let snap, last;
-  for (let i = 0; i < 40; i++) {
-    snap = await d.run(snapshotJs(0));
-    last = snap.daily.at(-1);
-    if (last && snap.m15.length && localParts(last[0], snap.timezone).date >= q.date) break;
-    await d.sleep(250);
-  }
-  if (!last || !snap.m15.length) throw new Error('Timed out waiting for the replay bars.');
-  const day = b => localParts(b[0], snap.timezone).date;
+  // Finish the selection day if the 15m chart is not at its close.
+  let last = snap.daily.at(-1);
   state.last_time = snap.m15.at(-1)[0];
-  if (day(last) < q.date || (day(last) === q.date && !endsSession(snap.m15.at(-1), snap))) {
+  if (!endsSession(snap.m15.at(-1), snap)) {
     await jump(d, state, 'session_end');
     snap = await d.run(snapshotJs(0));
     last = snap.daily.at(-1);
     state.last_time = snap.m15.at(-1)[0];
   }
-  if (day(last) !== q.date) throw new Error(`The replay is at ${day(last)}, not the selection date ${q.date}.`);
+  if (day(snap.daily.at(-1)) !== q.date) throw new Error(`The replay is at ${day(snap.daily.at(-1))}, not the selection date ${q.date}.`);
   const off = Math.abs(last[4] - q.close) / q.close;
   if (off > NEAR)
     throw new Error(`Price basis mismatch: the chart closed ${q.date} at ${last[4]}, the question says ${q.close} (${(off * 100).toFixed(2)}% apart). Check split/dividend adjustment; stopped here.`);
@@ -707,8 +707,10 @@ async function runStart(d, { log_path, rerun, ...input }) {
   state.report = report;
   newFills(state, report);
   state.warnings = state.warnings.filter(w => !w.startsWith('late_fill'));
+  // Stop 0: whether to take the question at all is decided on the selection day.
+  state.stops.push({ stop: 0, date: q.date, time: state.last_time, events: [{ type: 'selection_day' }], position: report?.position ?? null, decision: null, reason: null });
   await saveState(d, state);
-  return result(state, [], snap, report, { question: { id: q.id, symbol: q.symbol, date: q.date, pivot: q.pivot, stop: q.stop }, attempt: state.attempt, log_path: logPath });
+  return result(state, [], snap, report, { stop_number: 0, question: { id: q.id, symbol: q.symbol, date: q.date, pivot: q.pivot, stop: q.stop }, attempt: state.attempt, log_path: logPath });
 }
 
 export async function finish({ _deps, ...options } = {}) {
@@ -721,7 +723,7 @@ async function markFinished(d, state, record) {
   state.saved_trades = record.trades.map(tradeKey);
   state.saved_orders = [...record.filled_orders, ...record.active_orders].map(o => o.id);
   await saveState(d, state);
-  return { success: true, saved_to: state.log_path, attempt: state.attempt, stops: record.stops.length, trades: record.trades.length,
+  return { success: true, saved_to: state.log_path, attempt: state.attempt, stops: record.stops.filter(s => s.stop > 0).length, trades: record.trades.length,
     active_orders: record.active_orders.length, account_read: record.account_read, account_complete: record.account_complete,
     ...(record.account_complete ? {} : { warning: `INCOMPLETE: ${record.incomplete_reason} Trades and orders after the last stop are missing from this record.` }),
     without_decision: record.stops.filter(s => !s.decision).map(s => s.stop) };
@@ -738,7 +740,7 @@ async function runFinish(d, { decision, reason, decisions, incomplete }) {
     try { list = JSON.parse(list); } catch { throw new Error('decisions must be a JSON array.'); }
   }
   for (const x of list) note(state, x.stop, x.decision, x.reason);
-  note(state, state.stops.length, decision, reason);
+  note(state, state.stops.at(-1)?.stop, decision, reason);
   await saveState(d, state);
 
   // Only the account of this question's own replay counts as complete.
