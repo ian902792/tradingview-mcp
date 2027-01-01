@@ -35,6 +35,9 @@ export function panelClient({ css, prefs, binding }, mountPanel) {
 #tvrp.dock .cols{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));grid-template-areas:'a b c';gap:0 18px;align-items:start}
 #tvrp.dock.two .cols{grid-template-columns:repeat(2,minmax(0,1fr));grid-template-areas:'a c' 'b c'}
 #tvrp.dock .c1{grid-area:a}#tvrp.dock .c2{grid-area:b}#tvrp.dock .c3{grid-area:c}
+#tvrp.dock.two .cols:has(.facts){grid-template-areas:'b c' 'a c'}
+#tvrp.dock.tight .c3{display:flex;flex-direction:column}
+#tvrp.dock.tight .c3>.go,#tvrp.dock.tight .c3>.acts{order:-1;flex:none}
 #tvrp.dock h3{margin:4px 0}
 #tvrp.dock ul{margin:2px 0}
 #tvrp.dock dl{margin:4px 0;gap:2px 10px}
@@ -111,6 +114,8 @@ export function panelClient({ css, prefs, binding }, mountPanel) {
     box.classList.toggle('collapsed', pos.collapsed);
     box.classList.toggle('dock', docked);
     box.classList.toggle('two', docked && area.width < 860);
+    // Little room: the buttons go to the top of their column, so none needs scrolling to.
+    box.classList.toggle('tight', docked && (area.width < 860 || area.height < 285));
     home.hidden = !floating();
     fold.textContent = pos.collapsed ? '展開' : '收合';
     // Never wider than what is left of the order panel.

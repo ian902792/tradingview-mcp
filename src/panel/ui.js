@@ -50,6 +50,7 @@ export function mountPanel(app, { api, lost, repoll = false }) {
   let busy = false;
   let message = null;
   let progress = null; // the date a running fast-forward has reached
+  let shownPage = '';
   const ui = { task: 'next', target: 3, decision: null, reason: null, own: '', key: '', confirmEnd: false };
 
   const num = v => (Number.isFinite(v) ? String(Math.round(v * 100) / 100) : '—');
@@ -246,6 +247,9 @@ export function mountPanel(app, { api, lost, repoll = false }) {
         message.incomplete ? button('只存到上一個停點（標記為不完整）', () => act('finish', { ...message.incomplete, incomplete: true }), { class: 'plain', disabled: off() }) : null));
     }
     app.replaceChildren(...parts);
+    // A new screen or stop starts at the top, whatever was scrolled to before.
+    const page = `${S.screen} ${S.active?.attempt_id} ${S.active?.stop_number}`;
+    if (page !== shownPage) { shownPage = page; app.scrollTop = 0; }
   }
 
   load();

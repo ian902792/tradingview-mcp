@@ -204,6 +204,39 @@ describe('replay panel embedded', { skip: binary ? false : 'no headless browser 
     await shot('4-收合');
   });
 
+  it('keeps the buttons in view in the smallest docks', async () => {
+    await until(async () => (await text()).includes('開始'), 'the panel');
+    // 520x250: two columns beside the order panel. 860x250: three.
+    await size(941);
+    await tab.js('fake.bottom(250); fake.order(true)');
+    await at([56, 550, 520, 250], 'the smallest dock');
+    await visible('開始');
+    await startQuestion();
+    const check = async labels => { for (const label of labels) await visible(label); };
+    const initial = ['突破樞紐才買', '先觀察', '不做這檔', '快轉到下一個關鍵點', '我記得這段行情', '結束這題', '回首頁'];
+    await check(initial);
+    await shot('6-最小停靠');
+    await size(916, 800);
+    await tab.js('fake.order(false)');
+    await at([56, 550, 810, 250], 'wider, still two columns');
+    await check(initial);
+    await size(966);
+    await at([56, 550, 860, 250], 'three columns');
+    assert.equal(await columns(), 3);
+    await check(initial);
+    await size(941);
+    await tab.js('fake.order(true)');
+    await at([56, 550, 520, 250], 'the smallest dock again');
+    await tab.click('不做這檔');
+    await tab.click('自己寫');
+    // Choosing a reason may scroll to it; the buttons are in view again at the top.
+    await tab.js("document.getElementById('tvrp-body').scrollTop = 0");
+    await check(['不做這檔', '直接結算', '繼續看它後來怎樣', '結束這題', '回首頁']);
+    await tab.click('直接結算');
+    await until(async () => (await text()).includes('這一題結束'), 'the result');
+    await check(['想再練', '看今天摘要']);
+  });
+
   it('goes upright in the 15m chart without a bottom panel, keeps a dragged place, and docks again on request', async () => {
     await until(async () => (await text()).includes('開始'), 'the panel');
     await size(1512, 861);
