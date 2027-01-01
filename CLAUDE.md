@@ -18,6 +18,8 @@ This fork is maintained by us. Read before changing code.
 
 **Alerts** — there is no delete-all; alerts are deleted by named id only. Do not add it back.
 
+**Embedded drill panel** (`src/panel/embed*.js`) — injected over CDP into an isolated world of the practice tab, the only world with the binding. Never use shadow DOM there: TradingView takes typing in its inputs as chart hotkeys. Styles are all under `#tvrp`. Its screens are `src/panel/ui.js`, shared with the window.
+
 **Tests** — never connect a test to the real TradingView. Run `npm run test:unit`. Under `node --test`, `assertCdpAllowed` (`src/connection.js`) refuses CDP unless `TV_ALLOW_LIVE_TEST=1` (local fake servers not on 9222/9223 are allowed: `tests/helpers/fake-cdp.js`). `test:e2e`, `test:all`, `test:verbose` and `test:count` include the e2e file, which sets that variable: do not run them.
 
 **UI changes** — fake-DOM tests do not catch real UI differences. Before merging, the coordinator must verify on a live test layout. Delete only what that run created (layout: `_saveLoad.backend.removeChart(<url id>)`; script: `pine-facade/delete/<id>`). A broker connection follows its tab: connecting the same broker in a second tab can cut off the first.

@@ -9,6 +9,16 @@
 // Globals below are the runtime APIs used across src/ (Node + browser/CDP context).
 export default [
   {
+    // Scripts that run inside a page: the practice screens and the panel injected into TradingView.
+    files: ['src/panel/ui.js', 'src/panel/embed-page.js'],
+    languageOptions: {
+      globals: {
+        window: 'readonly', document: 'readonly', requestAnimationFrame: 'readonly', matchMedia: 'readonly',
+        MutationObserver: 'readonly', ResizeObserver: 'readonly', CustomEvent: 'readonly',
+      },
+    },
+  },
+  {
     files: ['**/*.js'],
     languageOptions: {
       ecmaVersion: 'latest',

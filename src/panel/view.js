@@ -239,7 +239,7 @@ export async function view(c) {
     const mine = session.attempt_id === active.attempt_id;
     out.active = {
       attempt_id: active.attempt_id, id: active.id, number: questions.findIndex(q => q.id === active.id) + 1,
-      stop_number: stop.stop, date: stop.date, events: stop.events.map(e => ({ type: e.type, price: e.price, level: e.level, side: e.side, qty: e.qty, date: e.date, bars_late: e.bars_late })),
+      stop_number: stop.stop, date: stop.date, reached: active.day, events: stop.events.map(e => ({ type: e.type, price: e.price, level: e.level, side: e.side, qty: e.qty, date: e.date, bars_late: e.bars_late })),
       close: active.last_bar?.close ?? null, pivot: active.pivot, stop_price: active.stop,
       position: open ? { qty: open.held, average: Math.round(open.cost / open.bought * 100) / 100 } : null,
       exited: !open && list.length > 0,

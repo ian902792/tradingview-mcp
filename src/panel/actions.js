@@ -27,7 +27,7 @@ const MESSAGES = [
   [/replay account cannot be read, so/, '讀不到目前的重播帳戶，裡面可能有沒存的掛單。請先在 TradingView 確認。'],
   [/trades or orders that no drill recorded/, '重播帳戶裡有沒記錄到的成交或掛單，換題會清掉。請先在 TradingView 重設重播帳戶。'],
   [/did not switch to/, '圖表沒有換到這一題的商品，請看 TradingView 上有沒有跳出視窗。'],
-  [/did not reach the selection date|not the selection date/, '重播沒有停在選股日，請看 TradingView 上有沒有跳出視窗。'],
+  [/did not reach the selection date|not the selection date/, '重播沒有停在選股日，請看 TradingView 上有沒有跳出視窗；可以再按一次。'],
   [/Price basis mismatch/, '圖上的收盤和題目的價格單位對不上（分割或除權調整設定），已停下。'],
   [/Incomplete account data/, '讀不到這一題完整的重播帳戶，沒有寫入任何紀錄，這題還開著。請把這題的重播畫面留在練習分頁再按一次。', { can_incomplete: true }],
   [/not showing the replay/, '練習分頁上的重播不是這一題的（換過商品、重新整理過或重播關過），沒有動任何東西。'],

@@ -1,4 +1,4 @@
-import { register } from '../router.js';
+import { register, EXIT_CODE } from '../router.js';
 import * as core from '../../core/replay.js';
 import * as drill from '../../core/replay-drill.js';
 
@@ -47,13 +47,20 @@ register('replay', {
       handler: (opts) => drill.finish(opts),
     }],
     ['panel', {
-      description: 'Drill practice window (local web page); runs until the terminal is closed',
+      description: 'Drill practice window (local web page), or --embed: a panel inside the practice tab',
       options: {
         port: { type: 'string', description: 'Default 47923 (or TV_PANEL_PORT)' },
         open: { type: 'boolean', description: 'Open the window' },
         bank: { type: 'string', description: 'Folder with questions.json and the answer files' },
+        embed: { type: 'boolean', description: 'Put the panel inside the "STL 重播練習" tab; runs until it is closed' },
+        background: { type: 'boolean', description: 'With --embed: return once the panel is up, keep running' },
       },
       handler: async (opts) => {
+        if (opts.embed) {
+          const { embed } = await import('../../panel/embed-cli.js');
+          const { code, ...result } = await embed(opts);
+          return code ? { ...result, [EXIT_CODE]: code } : result;
+        }
         const { runPanel } = await import('../../panel/server.js');
         const panel = await runPanel({ port: Number(opts.port || process.env.TV_PANEL_PORT) || undefined, open: !!opts.open, bank: opts.bank });
         if (panel.already_running) return { success: true, url: panel.url, already_running: true };

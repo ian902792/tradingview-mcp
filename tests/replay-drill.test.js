@@ -113,6 +113,35 @@ describe('replay drill start', () => {
     }
   });
 
+  it('selects the date once more when only one chart is still on the previous question', async () => {
+    for (const lag of [[0, 1e6], [1e6, 0]]) {
+      rmSync(join(dir, 'drill'), { recursive: true, force: true });
+      const t = await setup();
+      Object.assign(t.page, { started: true, cursor: 11 * PER_DAY - 1, lag, relag: [0, 0] });
+      assert.equal((await t.begin()).date, dateOf(SELECT));
+      assert.equal(t.page.selects, 2);
+      assert.deepEqual(t.page.jumps, []);
+    }
+    rmSync(join(dir, 'drill'), { recursive: true, force: true });
+    const stuck = await setup();
+    Object.assign(stuck.page, { started: true, cursor: 11 * PER_DAY - 1, lag: [0, 1e6] });
+    await assert.rejects(() => stuck.begin(), /press it again/);
+    assert.equal(stuck.page.selects, 2);
+  });
+
+  it('waits for a late last 15m bar, and saves nothing when the close jump went into the next day', async () => {
+    const late = await setup();
+    late.page.short = 3;
+    assert.equal((await late.begin()).date, dateOf(SELECT));
+    assert.deepEqual(late.page.jumps, []);
+    rmSync(join(dir, 'drill'), { recursive: true, force: true });
+    const t = await setup();
+    t.page.short = 1e6;
+    await assert.rejects(() => t.begin(), /did not reach the selection date.*press it again/);
+    assert.deepEqual(t.page.jumps, ['session_end']);
+    assert.throws(() => readFileSync(join(dir, 'drill', 'state.json')), /ENOENT/);
+  });
+
   it('takes a decision on the selection day, recorded as stop 0', async () => {
     const t = await setup({ ranges: { 1: { high: 111 } } });
     const log = join(dir, 'log.jsonl');

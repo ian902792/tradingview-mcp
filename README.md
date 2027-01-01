@@ -229,7 +229,8 @@ tv pane list/layout/focus/symbol
 tv tab list/new/close/switch
 tv replay start/step/stop/status/autoplay/trade
 tv replay drill-start/drill-next/drill-finish
-tv replay panel --open                     # drill practice window (or double-click scripts/重播練習.command)
+tv replay panel --embed --background       # drill panel inside the practice tab (or double-click scripts/重播練習.command)
+tv replay panel --open                     # the same drill in a narrow window
 tv stream quote/bars/values/lines/labels/tables/all
 tv ui click/keyboard/hover/scroll/find/eval/type/panel/fullscreen/mouse
 tv screenshot / discover / ui-state / range / scroll

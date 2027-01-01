@@ -670,7 +670,7 @@ async function runStart(d, { log_path, rerun, ...input }) {
   // Replay that was already open keeps showing the previous question's bars for a while, and the
   // two charts change at different times: ready only when both end on the selection date (the 15m
   // one may still be mid-day). Nothing is jumped before that.
-  let ready = false, reselected = false, snap, seen = 'no bars';
+  let ready = false, reselected = false, nudged = false, snap, seen = 'no bars';
   const day = b => (b ? localParts(b[0], snap.timezone).date : 'no bar');
   for (let i = 0; i < 80 && !ready; i++) {
     await d.sleep(250);
@@ -681,9 +681,13 @@ async function runStart(d, { log_path, rerun, ...input }) {
     if (!(await d.run(`(function(){ ${UNWRAP} var r = ${API}._replayApi; return !!f(r.isReplayStarted()) && f(r.currentDate()) != null; })()`))) continue;
     snap = await d.run(snapshotJs(0));
     seen = `daily at ${day(snap.daily.at(-1))}, 15m at ${day(snap.m15.at(-1))}`;
-    ready = day(snap.daily.at(-1)) === q.date && day(snap.m15.at(-1)) === q.date;
+    const [d1, m1] = [day(snap.daily.at(-1)) === q.date, day(snap.m15.at(-1)) === q.date];
+    ready = d1 && m1;
+    // A first load of history can be slow: one chart still shows the previous question after 8s,
+    // so the date is selected again, once.
+    if (!ready && d1 !== m1 && i >= 31 && !nudged) { nudged = true; await select(); }
   }
-  if (!ready) throw new Error(`Replay did not reach the selection date ${q.date} (${seen}). Nothing was jumped; check the chart for an open dialog.`);
+  if (!ready) throw new Error(`Replay did not reach the selection date ${q.date} (${seen}). Nothing was jumped; check the chart for an open dialog, then press it again.`);
 
   const state = {
     status: 'active', attempt_id: `${q.id}#${attempts + 1}@${new Date(d.now()).toISOString()}`, attempt: attempts + 1,
@@ -691,7 +695,12 @@ async function runStart(d, { log_path, rerun, ...input }) {
     bar_times: [], day: q.date, day_complete: false, dates: [q.date], last_time: 0, fired: [], seen: [], stops: [], quiet: 0, warnings: [],
   };
 
-  // Finish the selection day if the 15m chart is not at its close.
+  // Finish the selection day if the 15m chart is not at its close. Its last bar may only be late to
+  // arrive, and a jump from the close would go into the next day: give it 2s first.
+  for (let i = 0; i < 8 && !endsSession(snap.m15.at(-1), snap); i++) {
+    await d.sleep(250);
+    snap = await d.run(snapshotJs(0));
+  }
   let last = snap.daily.at(-1);
   state.last_time = snap.m15.at(-1)[0];
   if (!endsSession(snap.m15.at(-1), snap)) {
@@ -700,7 +709,9 @@ async function runStart(d, { log_path, rerun, ...input }) {
     last = snap.daily.at(-1);
     state.last_time = snap.m15.at(-1)[0];
   }
-  if (day(snap.daily.at(-1)) !== q.date) throw new Error(`The replay is at ${day(snap.daily.at(-1))}, not the selection date ${q.date}.`);
+  // Both charts again: nothing of a later day may be saved or shown.
+  if (day(snap.daily.at(-1)) !== q.date || day(snap.m15.at(-1)) !== q.date || !endsSession(snap.m15.at(-1), snap))
+    throw new Error(`Replay did not reach the selection date ${q.date}: a chart does not end at its close. Nothing was saved; check the chart, then press it again.`);
   const off = Math.abs(last[4] - q.close) / q.close;
   if (off > NEAR)
     throw new Error(`Price basis mismatch: the chart closed ${q.date} at ${last[4]}, the question says ${q.close} (${(off * 100).toFixed(2)}% apart). Check split/dividend adjustment; stopped here.`);
