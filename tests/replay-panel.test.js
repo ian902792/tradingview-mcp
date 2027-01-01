@@ -232,12 +232,11 @@ describe('replay panel: review regressions', () => {
     assert.deepEqual(result.rule, { available: false });
   });
 
-  it('lists the fills and compares only the first buy price with the pivot', () => {
+  it('lists the fills in time order', () => {
     const at = Date.parse('2025-03-03T15:00:00Z');
     const record = { account_complete: true, question: { pivot: 110, stop: 90 }, stops: [],
       filled_orders: [{ b: false, q: 1, p: 89, utm: at + 60000 }, { b: true, q: 1, p: 111, utm: at }] };
     assert.deepEqual(processList(record).map(x => x.label), ['選股日的決定', '等突破才買']);
-    assert.match(processList(record)[1].value, /^有/);
     assert.deepEqual(fillList(record).rows.map(f => [f.date, f.side, f.qty, f.price]), [['2025-03-03', '買', '1', '111'], ['2025-03-03', '賣', '1', '89']]);
     assert.equal(fillList({ ...record, filled_orders: [] }).text, '沒有成交');
     assert.equal(fillList({ ...record, filled_orders: [], account_complete: false }).text, '看不出來');
@@ -260,6 +259,41 @@ describe('replay panel: review regressions', () => {
       assert.match(userResult(record, null).text, /看不出來/);
       assert.doesNotMatch(JSON.stringify([fillList(record), processList(record)]), /null|NaN|undefined/);
     }
+  });
+
+  it('counts a buy after the pivot stop as waiting, even filled below the pivot', async () => {
+    // The real case: the pivot bar's high is the pivot, it closes just below, and the user buys then.
+    const t = setup({ page: makePage({ ranges: { 2: { high: 110, low: 99, close: 100 } } }) });
+    await t.actions.start(begin);
+    await t.actions.next({ ...await ids(), decision: '突破樞紐才買' });
+    assert.ok((await view(ctx)).active.events.some(e => e.type === 'pivot'));
+    t.page.report.filledOrders = [{ id: 'b1', b: true, q: 1, p: 109.95, utm: t.page.bar().v[0] * 1000 }];
+    t.page.report.position = { qty: 1, price: 109.95 };
+    await t.actions.next({ ...await ids(), decision: '已經買了' });
+    await t.actions.finish(await ids());
+    const { result } = await view(ctx);
+    assert.equal(result.process[1].value, '有（碰到樞紐後才買）');
+  });
+
+  const at = 1_700_000_000;
+  const waitedOf = stops => processList({ account_complete: true, question: { pivot: 110, stop: 90 }, stops,
+    filled_orders: [{ b: true, q: 1, p: 111, utm: (at + 900) * 1000 }] })[1].value;
+  const stop = (n, ...events) => ({ stop: n, time: at + n * 900, events, position: null });
+  const pivot = { type: 'pivot', bar_time: at + 900 };
+  const fill = { type: 'fill', side: 'buy' };
+
+  it('says no for a buy that showed up before the pivot stop, or with no pivot stop', () => {
+    assert.match(waitedOf([stop(0), stop(1, fill), stop(2, pivot)]), /^沒有（/);
+    assert.match(waitedOf([stop(0), stop(1, fill)]), /^沒有（/);
+  });
+
+  it('says yes for a buy that showed up after the pivot stop', () => {
+    assert.match(waitedOf([stop(0), stop(1, pivot), stop(2, fill)]), /^有/);
+  });
+
+  it('cannot tell when the buy and the pivot were found at the same stop', () => {
+    assert.equal(waitedOf([stop(0), stop(1, pivot, fill)]), '看不出來');
+    assert.equal(waitedOf([]), '看不出來');
   });
 
   it('keeps practising marked questions on "next"', async () => {

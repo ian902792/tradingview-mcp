@@ -161,6 +161,26 @@ async function ruleResult(c, record) {
     exit_date: a.exit_date, exit: chart(a.exit_price), reason: a.reason, still_open: !!a.still_open };
 }
 
+// By the order of the stops, not the fill price: buying at the pivot stop's close can fill below
+// the pivot. A fill shows up as an event of the first stop made after it.
+function waited(record, buy) {
+  const unsure = '看不出來';
+  const fills = record.filled_orders || [];
+  const stops = record.stops || [];
+  if (!record.account_complete || record.fills_unread || !stops.length || !fills.every(f => known.side(f) && known.time(f))) return unsure;
+  if (!buy) return '沒有進場';
+  const has = test => s => s.events?.some(test);
+  const pivotAt = stops.findIndex(has(e => e.type === 'pivot'));
+  const buyAt = stops.findIndex(has(e => e.type === 'fill' && e.side === 'buy'));
+  const early = '沒有（碰到樞紐前就買）';
+  // No pivot stop proves nothing if the replay was played on after the last stop, before the buy showed up.
+  if (pivotAt < 0) return buyAt < 0 && record.last_bar?.time > stops.at(-1).time ? unsure : early;
+  const touched = stops[pivotAt].events.find(e => e.type === 'pivot').bar_time; // seconds
+  if (!Number.isFinite(touched) || buyAt === pivotAt) return unsure;
+  const before = (buyAt >= 0 && buyAt < pivotAt) || stops.slice(0, pivotAt).some(s => s.position?.qty);
+  return before || buy.utm < touched * 1000 ? early : '有（碰到樞紐後才買）';
+}
+
 /** Only what the record proves; anything else says so. */
 export function processList(record) {
   const out = [];
@@ -169,11 +189,7 @@ export function processList(record) {
   add('選股日的決定', stops.find(s => s.stop === 0)?.decision || '沒有記下');
   const fills = record.filled_orders || [];
   const buy = [...fills].filter(f => f?.b === true).sort((a, b) => a.utm - b.utm)[0];
-  // Only the price against the pivot; nothing about what happened first within a bar.
-  if (!record.account_complete || record.fills_unread || !fills.every(f => known.side(f) && known.time(f))) add('等突破才買', '看不出來');
-  else if (!buy) add('等突破才買', '沒有進場');
-  else if (!known.price(buy)) add('等突破才買', '看不出來');
-  else add('等突破才買', buy.p >= record.question.pivot ? '有（首筆成交價不低於樞紐）' : '沒有（首筆成交價低於樞紐）');
+  add('等突破才買', waited(record, buy));
   return out;
 }
 
