@@ -98,8 +98,6 @@ const jumpJs = (arg) => `Promise.race([
   new Promise(function(done){ setTimeout(function(){ done({ status: 'timeout' }); }, 10000); })
 ]).then(function(r){ return { status: r && r.status, reason: r && r.reason }; })`;
 
-const flag = (name) => `(function(){ ${UNWRAP} var r = ${API}._replayApi; return !!f(r.${name}()); })()`;
-
 // Replay dialogs. "Continue last replay?" is closed, then the date picker it opens is cancelled;
 // its "continue" and "start new" buttons are never pressed. The reset warning after a symbol
 // change is confirmed only after the open account was checked against the record file.
