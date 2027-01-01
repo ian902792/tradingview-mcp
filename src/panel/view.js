@@ -89,12 +89,37 @@ export function trips(fills) {
   return { trips: out, open, short };
 }
 
+// What a fill must have before anything is computed from it.
+const known = {
+  side: f => typeof f?.b === 'boolean',
+  qty: f => Number.isFinite(f?.q) && f.q > 0,
+  price: f => Number.isFinite(f?.p) && f.p > 0,
+  time: f => Number.isFinite(f?.utm) && f.utm > 0,
+};
+const complete = f => Object.values(known).every(ok => ok(f));
+const newYorkDate = ms => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' }).format(ms);
+
+/** The fills as they were, in time order. A missing part says so. */
+export function fillList(record) {
+  const unsure = '看不出來';
+  const fills = record.filled_orders || [];
+  if (record.fills_unread || (!fills.length && (!record.account_complete || record.trades?.length))) return { text: unsure, rows: [] };
+  const rows = [...fills].sort((a, b) => (a?.utm || 0) - (b?.utm || 0)).map(f => ({
+    date: known.time(f) ? newYorkDate(f.utm) : unsure,
+    side: known.side(f) ? (f.b ? '買' : '賣') : unsure,
+    qty: known.qty(f) ? String(f.q) : unsure,
+    price: known.price(f) ? String(Math.round(f.p * 100) / 100) : unsure,
+  }));
+  return rows.length ? { rows } : { text: '沒有成交', rows };
+}
+
 /** The user's result in R. `lastBar` is the newest 15m bar the drill saw, in chart prices. */
 export function userResult(record, lastBar) {
   const unknown = why => ({ kind: 'unknown', text: `看不出來（${why}）` });
   if (!record.account_complete) return unknown('紀錄不完整，最後一個停點之後的成交沒有記到');
   if (record.fills_unread) return unknown('讀不到成交清單');
   const fills = record.filled_orders || [];
+  if (!fills.every(complete)) return unknown('有成交缺少方向、股數、價格或時間');
   const { trips: list, open, short } = trips(fills);
   if (short) return unknown('有賣出超過持股的成交，只支援做多');
   const held = Math.abs(record.position?.qty ?? NaN);
@@ -104,7 +129,7 @@ export function userResult(record, lastBar) {
   const stop = record.question.stop;
   if (open) {
     const newest = Math.max(...fills.map(f => f.utm));
-    if (!(lastBar?.close > 0) || newest / 1000 > lastBar.time + 900) return unknown('還沒出場，而且沒有成交之後的收盤價可以估');
+    if (!(lastBar?.close > 0) || !Number.isFinite(lastBar.time) || !record.last_day || newest / 1000 > lastBar.time + 900) return unknown('還沒出場，而且沒有成交之後的收盤價可以估');
   }
   let r = 0;
   for (const t of list) {
@@ -113,6 +138,7 @@ export function userResult(record, lastBar) {
     const value = t.sells.reduce((s, f) => s + f.q * f.p, 0) + t.held * (t.held > 1e-9 ? lastBar.close : 0);
     r += (value - t.cost) / (t.bought * risk);
   }
+  if (!Number.isFinite(r)) return unknown('數字不完整');
   return { kind: 'r', r: Math.round(r * 100) / 100, estimated: !!open, as_of: record.last_day, trips: list.length,
     entry: Math.round(list[0].cost / list[0].bought * 100) / 100 };
 }
@@ -142,23 +168,12 @@ export function processList(record) {
   const stops = record.stops || [];
   add('選股日的決定', stops.find(s => s.stop === 0)?.decision || '沒有記下');
   const fills = record.filled_orders || [];
-  const readable = record.account_complete && !record.fills_unread;
-  const buy = fills.filter(f => f.b).sort((a, b) => a.utm - b.utm)[0];
-  const events = stops.flatMap(s => s.events || []);
-  // Times are the events' own bars: a stop of the drill can come several bars later.
-  if (!readable) add('首筆買進', '看不出來');
-  else if (!buy) add('首筆買進', '沒有進場');
-  else {
-    add('首筆成交價', buy.p >= record.question.pivot ? '不低於樞紐' : '低於樞紐');
-    add('買進前已碰過樞紐', events.some(e => e.type === 'pivot' && e.bar_time + 900 <= buy.utm / 1000) ? '有' : '看不出來');
-  }
-  const hit = events.find(e => e.type === 'stop' && trips(fills.filter(f => f.utm / 1000 < e.bar_time)).open);
-  const playedOn = record.last_bar?.time > (stops.at(-1)?.time ?? Infinity);
-  if (!readable || (!hit && playedOn)) add('碰到停損後有賣出', '看不出來');
-  else if (!hit) add('碰到停損後有賣出', '紀錄裡沒有持股時碰到停損');
-  else add('碰到停損後有賣出', fills.some(f => !f.b && f.utm / 1000 >= hit.bar_time) ? '有' : '沒有看到賣出成交');
-  add('停損有沒有往下移', '看不出來（紀錄沒有停損單的變動）');
-  add('照計畫出場', '看不出來');
+  const buy = [...fills].filter(f => f?.b === true).sort((a, b) => a.utm - b.utm)[0];
+  // Only the price against the pivot; nothing about what happened first within a bar.
+  if (!record.account_complete || record.fills_unread || !fills.every(f => known.side(f) && known.time(f))) add('等突破才買', '看不出來');
+  else if (!buy) add('等突破才買', '沒有進場');
+  else if (!known.price(buy)) add('等突破才買', '看不出來');
+  else add('等突破才買', buy.p >= record.question.pivot ? '有（首筆成交價不低於樞紐）' : '沒有（首筆成交價低於樞紐）');
   return out;
 }
 
@@ -174,6 +189,7 @@ export async function settlement(c, attemptId, state) {
     remembered: !!record.remembered,
     differs: DIFFERS.includes(id),
     process: processList(record),
+    fills: fillList(record),
     decisions: record.stops.map(s => ({ date: s.date, events: (s.events || []).map(e => e.type), decision: s.decision, reason: s.reason })),
     mine: userResult(record, record.last_bar),
     rule: await ruleResult(c, record),

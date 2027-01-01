@@ -10,8 +10,8 @@ import { join } from 'node:path';
 import { request } from 'node:http';
 import { spawn } from 'node:child_process';
 import { createActions, explain } from '../src/panel/actions.js';
-import { startPanel, runPanel } from '../src/panel/server.js';
-import { userResult, processList, trips, view } from '../src/panel/view.js';
+import { startPanel, runPanel, openWindow } from '../src/panel/server.js';
+import { userResult, processList, fillList, trips, view } from '../src/panel/view.js';
 import { startFakeCdp } from './helpers/fake-cdp.js';
 import { DRILL_LAYOUT_ID } from '../src/core/replay-drill.js';
 import { makePage, dateOf, SELECT } from './helpers/fake-drill-page.js';
@@ -232,13 +232,34 @@ describe('replay panel: review regressions', () => {
     assert.deepEqual(result.rule, { available: false });
   });
 
-  it('judges the stop by the bar it happened on', () => {
-    const at = 1_700_000_000;
-    const value = processList({ account_complete: true, question: { pivot: 110, stop: 90 },
-      stops: [{ stop: 1, time: at + 2700, events: [{ type: 'stop', bar_time: at + 900 }] }],
-      filled_orders: [{ b: true, q: 1, p: 111, utm: at * 1000 }, { b: false, q: 1, p: 89, utm: (at + 1800) * 1000 }] });
-    assert.equal(value.find(x => x.label === '碰到停損後有賣出').value, '有');
-    assert.ok(!value.some(x => x.label === '等突破才買'));
+  it('lists the fills and compares only the first buy price with the pivot', () => {
+    const at = Date.parse('2025-03-03T15:00:00Z');
+    const record = { account_complete: true, question: { pivot: 110, stop: 90 }, stops: [],
+      filled_orders: [{ b: false, q: 1, p: 89, utm: at + 60000 }, { b: true, q: 1, p: 111, utm: at }] };
+    assert.deepEqual(processList(record).map(x => x.label), ['選股日的決定', '等突破才買']);
+    assert.match(processList(record)[1].value, /^有/);
+    assert.deepEqual(fillList(record).rows.map(f => [f.date, f.side, f.qty, f.price]), [['2025-03-03', '買', '1', '111'], ['2025-03-03', '賣', '1', '89']]);
+    assert.equal(fillList({ ...record, filled_orders: [] }).text, '沒有成交');
+    assert.equal(fillList({ ...record, filled_orders: [], account_complete: false }).text, '看不出來');
+  });
+
+  it('gives no R when any fill lacks a part, and never shows null, NaN or undefined', async () => {
+    const t = setup();
+    await t.actions.start(begin);
+    const time = t.page.bar().v[0];
+    t.page.report.filledOrders = [{ id: 'b1', b: true, q: 2, p: 100, utm: (time - 900) * 1000 }, { id: 's1', b: false, q: 2, utm: time * 1000 }];
+    t.page.report.position = { qty: 0, price: null };
+    await t.actions.finish(await ids());
+    const { result } = await view(ctx);
+    assert.match(result.mine.text, /^看不出來/);
+    assert.deepEqual([result.fills.rows[1].price, result.mine.r], ['看不出來', undefined]);
+    assert.doesNotMatch(JSON.stringify([result.mine, result.fills, result.process]), /null|NaN|undefined/);
+    const good = { b: true, q: 1, p: 100, utm: 1e12 };
+    for (const bad of [{ b: undefined }, { q: 0 }, { q: NaN }, { p: null }, { p: -1 }, { utm: undefined }]) {
+      const record = { account_complete: true, question: { pivot: 110, stop: 90 }, stops: [], filled_orders: [{ ...good, ...bad }] };
+      assert.match(userResult(record, null).text, /看不出來/);
+      assert.doesNotMatch(JSON.stringify([fillList(record), processList(record)]), /null|NaN|undefined/);
+    }
   });
 
   it('keeps practising marked questions on "next"', async () => {
@@ -354,6 +375,21 @@ describe('replay panel: server', () => {
       assert.equal(bad.status, 400);
       for (const s of SECRET) assert.ok(!bad.text.includes(s));
     } finally { server.close(); }
+  });
+});
+
+describe('replay panel: window', () => {
+  it('uses Chrome, else Edge, else the default browser', () => {
+    for (const [installed, expected] of [[['Google Chrome', 'Microsoft Edge'], ['Google Chrome']],
+      [['Microsoft Edge'], ['Google Chrome', 'Microsoft Edge']], [[], ['Google Chrome', 'Microsoft Edge', 'default']]]) {
+      const tried = [];
+      openWindow('http://127.0.0.1:1/', (cmd, args) => {
+        const app = args[0] === '-na' ? args[1] : 'default';
+        tried.push(app);
+        return { status: app === 'default' || installed.includes(app) ? 0 : 1 };
+      });
+      assert.deepEqual(tried, expected);
+    }
   });
 });
 

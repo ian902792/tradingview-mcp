@@ -80,10 +80,10 @@ export async function startPanel({ port = DEFAULT_PORT, dir, bank, actions } = {
   return { server, url: `${origin}/`, token, port: bound };
 }
 
-/** A narrow Chrome app window, or the default browser. macOS only. */
+/** A narrow app window in Chrome, else Edge; else the default browser. macOS only. */
 export function openWindow(url, run = spawnSync) {
-  const chrome = run('open', ['-na', 'Google Chrome', '--args', `--app=${url}`, '--window-size=420,900'], { stdio: 'ignore' });
-  if (chrome.status !== 0) run('open', [url], { stdio: 'ignore' });
+  const narrow = app => run('open', ['-na', app, '--args', `--app=${url}`, '--window-size=420,900'], { stdio: 'ignore' }).status === 0;
+  if (!narrow('Google Chrome') && !narrow('Microsoft Edge')) run('open', [url], { stdio: 'ignore' });
 }
 
 async function running(port) {

@@ -204,6 +204,9 @@ function resultScreen() {
     r.complete ? null : el('div', { class: 'note' }, '這筆紀錄不完整：最後一個停點之後的成交沒有記到。'),
     r.remembered ? el('div', { class: 'note' }, '你標了記得這段行情，這題不列入統計。') : null,
     el('h3', {}, '過程'), rows(r.process.map(p => [p.label, p.value])),
+    el('h3', {}, '實際成交'), r.fills.text ? el('div', {}, r.fills.text)
+      : rows(r.fills.rows.map(f => [`${f.date} ${f.side}`, `${f.qty} 股 @ ${f.price}`])),
+    el('h3', {}, '每個停點的決定'),
     el('ul', {}, r.decisions.map(d => el('li', {}, `${d.date}：${d.decision || '沒有決定'}${d.reason ? `（${d.reason}）` : ''}`))),
     el('h3', {}, '賺賠（兩邊都不扣成本）'),
     rows([['你的結果', mineText(r.mine)], ['照規則做', ruleText(r.rule)],
