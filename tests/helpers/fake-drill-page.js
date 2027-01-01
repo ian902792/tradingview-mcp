@@ -94,4 +94,3 @@ export function makePage({ ranges = {}, broker = null, layout = DRILL_LAYOUT_ID 
   p.window = window;
   return p;
 }
-

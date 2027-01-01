@@ -195,7 +195,8 @@ function ruleText(r) {
 
 function resultScreen() {
   const r = S.result;
-  const more = !S.target || S.done < S.target;
+  const left = S.mode === 'again' ? S.again_left : !!S.next;
+  const more = left && (!S.target || S.done < S.target);
   return [
     el('h2', {}, '這一題結束'),
     el('div', { class: 'm' }, `${r.id} · ${r.symbol} · 選股日 ${r.date} · 已存檔`),
@@ -211,7 +212,7 @@ function resultScreen() {
         ['規則出場原因', EXITS[r.rule.reason] || r.rule.reason]] : [])]),
     r.days < 60 ? el('div', { class: 'm' }, `天數不同：規則答案看到第 60 天，你看到第 ${r.days} 天。`) : null,
     button(r.again ? '已標記想再練（按一下取消）' : '想再練', () => act('again', { attempt_id: r.attempt_id, again: !r.again }), { class: 'plain', disabled: off() }),
-    more ? button(off() ? '快轉中…' : '下一題', () => act('start', { mode: 'next', fresh: false }), { class: 'go', disabled: off() || !S.next }) : null,
+    more ? button(off() ? '快轉中…' : '下一題', () => act('start', { mode: S.mode, fresh: false }), { class: 'go', disabled: off() }) : null,
     button(more ? '今天到這裡' : '看今天摘要', () => act('show', { screen: 'summary' }), { class: more ? 'plain' : 'go', disabled: off() }),
   ];
 }

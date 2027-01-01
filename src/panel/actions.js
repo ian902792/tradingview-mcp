@@ -5,7 +5,7 @@
 import * as drill from '../core/replay-drill.js';
 import * as tabs from '../core/tab.js';
 import { pinTarget, unpinTarget, disconnect } from '../connection.js';
-import { loadState, loadSession, saveSession, addMark, marks, againList, bank, records, view, questionFile } from './view.js';
+import { loadState, loadSession, saveSession, questionOf, addMark, marks, againList, bank, records, view, questionFile } from './view.js';
 
 export class PanelError extends Error {
   constructor(message, extra = {}) { super(message); this.panel = true; this.extra = extra; }
@@ -14,6 +14,8 @@ export class PanelError extends Error {
 const NO_TAB = '找不到「STL 重播練習」分頁：請在 TradingView 打開它（點一下那個分頁，只留一個）再按一次。';
 
 const MESSAGES = [
+  [/^Stale screen/, '畫面已經過期，這次沒有做任何事。請看目前的畫面再按。'],
+  [/is no longer showing chart/, '分頁剛剛變動過，沒有點任何分頁。請再按一次。'],
   [/^Wrong layout/, '這個分頁開的不是「STL 重播練習」版面，沒有動任何東西。'],
   [/on the protected list/, '「STL 重播練習」版面在受保護清單上，已拒絕，沒有動任何東西。'],
   [/PROTECTED_LAYOUTS_INVALID/, '受保護版面清單（state/protected-layouts.json）讀不懂，修好前一律拒絕。'],
@@ -66,7 +68,7 @@ async function onPracticeTab(d, work) {
     const hits = list.filter(t => t.chart_id === drill.DRILL_LAYOUT_ID);
     const tab = hits.find(t => t.active) || (hits.length === 1 ? hits[0] : null);
     if (!tab) return false;
-    const now = await d.tabs.switchTab({ index: tab.index });
+    const now = await d.tabs.switchTab({ index: tab.index, tab_key: tab.tab_key, chart_id: drill.DRILL_LAYOUT_ID });
     if (now.chart_id !== drill.DRILL_LAYOUT_ID || !now.tab_id) return false;
     d.pin(now.tab_id);
     try { await work(); } finally { d.unpin(); }
@@ -77,6 +79,8 @@ async function onPracticeTab(d, work) {
 }
 
 const text = (v, max) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : undefined);
+
+const expected = body => ({ attempt_id: body.attempt_id, stop_number: body.stop_number });
 
 // A button from an old screen (double click, a second window) does nothing.
 async function current(c, body) {
@@ -94,11 +98,11 @@ export function createActions(c, overrides = {}) {
     const state = await loadState(c);
     if (state?.status === 'active') throw new PanelError('上一題還沒存檔，請按「接著上次那一題」。');
     const session = await loadSession(c);
-    if (body.fresh) Object.assign(session, { done: [], target: [1, 3].includes(body.target) ? body.target : null });
+    if (body.fresh) Object.assign(session, { done: [], target: [1, 3].includes(body.target) ? body.target : null, mode: body.mode === 'again' ? 'again' : 'next' });
     const questions = await bank(c);
     const log = await records(c, state);
-    const again = body.mode === 'again';
-    const marked = again ? againList(await marks(c))[0] : null;
+    const again = session.mode === 'again';
+    const marked = again ? againList(await marks(c)).find(id => !session.done.some(x => questionOf(x) === id)) : null;
     const q = again ? questions.find(x => x.id === marked)
       : questions.find(x => !log.some(r => r.question?.symbol === x.symbol && r.question?.date === x.date));
     if (!q) throw new PanelError(again ? '沒有標記想再練的題目。' : '20 題都做過了。');
@@ -117,7 +121,7 @@ export function createActions(c, overrides = {}) {
     if (!decision) throw new PanelError('請先選一個決定。');
     let result;
     const found = await onPracticeTab(d, async () => {
-      result = await d.drill.next({ decision, reason: text(body.reason, 500), _deps: deps() });
+      result = await d.drill.next({ decision, reason: text(body.reason, 500), expect: expected(body), _deps: deps() });
     });
     if (!found) throw new PanelError(NO_TAB);
     const session = await loadSession(c);
@@ -127,7 +131,7 @@ export function createActions(c, overrides = {}) {
   async function finish(body) {
     const state = await current(c, body);
     const options = {
-      decision: text(body.decision, 40), reason: text(body.reason, 500), incomplete: body.incomplete === true,
+      decision: text(body.decision, 40), reason: text(body.reason, 500), incomplete: body.incomplete === true, expect: expected(body),
       remembered: (await marks(c)).some(m => m.attempt_id === state.attempt_id && m.remembered),
     };
     const run = extra => d.drill.finish({ ...options, _deps: deps(extra) });
@@ -146,7 +150,8 @@ export function createActions(c, overrides = {}) {
     }
     const session = await loadSession(c);
     const done = [...session.done.filter(id => id !== state.attempt_id), state.attempt_id];
-    await saveSession(c, { ...session, view: 'result', attempt_id: state.attempt_id, done, warnings: [] });
+    // The record is written: if this fails, loadSession() recovers the result from the record.
+    await saveSession(c, { ...session, view: 'result', attempt_id: state.attempt_id, done, warnings: [] }).catch(() => {});
     // The record is saved; a mark that cannot be written must not turn that into a failure.
     if (state.attempt > 1) await addMark(c, { question_id: state.id, again: false }).catch(() => {});
   }

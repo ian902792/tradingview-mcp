@@ -27,7 +27,16 @@ const readLines = async (path) => {
 };
 
 export const loadState = c => readJson(join(c.dir, 'state.json'), null);
-export const loadSession = async c => ({ view: 'start', target: 3, done: [], warnings: [], attempt_id: null, ...await readJson(join(c.dir, 'panel.json'), {}) });
+export async function loadSession(c) {
+  const session = { view: 'start', mode: 'next', target: 3, done: [], warnings: [], attempt_id: null, ...await readJson(join(c.dir, 'panel.json'), {}) };
+  // The record was written but this file was not: the record decides.
+  const state = await loadState(c);
+  const id = session.attempt_id;
+  if (id && state?.status === 'finished' && state.attempt_id === id && !session.done.includes(id)
+    && (await records(c, state)).some(r => r.attempt_id === id)) Object.assign(session, { view: 'result', done: [...session.done, id], warnings: [] });
+  return session;
+}
+export const questionOf = attemptId => attemptId.split('#')[0];
 export async function saveSession(c, session) {
   await mkdir(c.dir, { recursive: true });
   const path = join(c.dir, 'panel.json');
@@ -84,9 +93,13 @@ export function trips(fills) {
 export function userResult(record, lastBar) {
   const unknown = why => ({ kind: 'unknown', text: `看不出來（${why}）` });
   if (!record.account_complete) return unknown('紀錄不完整，最後一個停點之後的成交沒有記到');
+  if (record.fills_unread) return unknown('讀不到成交清單');
   const fills = record.filled_orders || [];
   const { trips: list, open, short } = trips(fills);
   if (short) return unknown('有賣出超過持股的成交，只支援做多');
+  const held = Math.abs(record.position?.qty ?? NaN);
+  if (Number.isFinite(held) && Math.abs(held - (open?.held ?? 0)) > 1e-9) return unknown('帳戶持倉和成交清單對不起來');
+  if (!fills.length && record.trades?.length) return unknown('帳戶有交易但沒有成交清單');
   if (!list.length) return { kind: 'none', text: '沒有進場' };
   const stop = record.question.stop;
   if (open) {
@@ -113,7 +126,9 @@ async function ruleResult(c, record) {
     a = data?.answers?.find(x => x.id === q.id && x.pick_date === q.date && bare(x.symbol) === bare(q.symbol));
   } catch { a = null; }
   if (!a) return { available: false };
-  if (!a.triggered) return { available: true, triggered: false };
+  if (a.triggered === false) return { available: true, triggered: false };
+  if (a.triggered !== true || ![a.r_gross, a.entry_price, a.exit_price].every(Number.isFinite)
+    || ![a.entry_date, a.exit_date, a.reason].every(x => typeof x === 'string' && x)) return { available: false };
   // Answer prices are in pick-day units; price_factor turns them into the chart's.
   const chart = p => (Number.isFinite(p) ? Math.round(p * (q.price_factor ?? 1) * 100) / 100 : null);
   return { available: true, triggered: true, r: a.r_gross, entry_date: a.entry_date, entry: chart(a.entry_price),
@@ -127,17 +142,21 @@ export function processList(record) {
   const stops = record.stops || [];
   add('選股日的決定', stops.find(s => s.stop === 0)?.decision || '沒有記下');
   const fills = record.filled_orders || [];
+  const readable = record.account_complete && !record.fills_unread;
   const buy = fills.filter(f => f.b).sort((a, b) => a.utm - b.utm)[0];
   const events = stops.flatMap(s => s.events || []);
-  if (!record.account_complete) add('等突破才買', '看不出來');
-  else if (!buy) add('等突破才買', '沒有進場');
-  else if (buy.p >= record.question.pivot) add('等突破才買', '有（首筆成交價不低於樞紐）');
-  else if (events.some(e => e.type === 'pivot' && e.bar_time < buy.utm / 1000)) add('碰過樞紐後才買', '有（但成交價低於樞紐）');
-  else add('等突破才買', '看不出來（成交價低於樞紐）');
-  const hit = stops.find(s => s.events?.some(e => e.type === 'stop') && trips(fills.filter(f => f.utm / 1000 <= s.time)).open);
-  if (!record.account_complete) add('碰到停損後有賣出', '看不出來');
+  // Times are the events' own bars: a stop of the drill can come several bars later.
+  if (!readable) add('首筆買進', '看不出來');
+  else if (!buy) add('首筆買進', '沒有進場');
+  else {
+    add('首筆成交價', buy.p >= record.question.pivot ? '不低於樞紐' : '低於樞紐');
+    add('買進前已碰過樞紐', events.some(e => e.type === 'pivot' && e.bar_time + 900 <= buy.utm / 1000) ? '有' : '看不出來');
+  }
+  const hit = events.find(e => e.type === 'stop' && trips(fills.filter(f => f.utm / 1000 < e.bar_time)).open);
+  const playedOn = record.last_bar?.time > (stops.at(-1)?.time ?? Infinity);
+  if (!readable || (!hit && playedOn)) add('碰到停損後有賣出', '看不出來');
   else if (!hit) add('碰到停損後有賣出', '紀錄裡沒有持股時碰到停損');
-  else add('碰到停損後有賣出', fills.some(f => !f.b && f.utm / 1000 >= hit.time) ? '有' : '沒有看到賣出成交');
+  else add('碰到停損後有賣出', fills.some(f => !f.b && f.utm / 1000 >= hit.bar_time) ? '有' : '沒有看到賣出成交');
   add('停損有沒有往下移', '看不出來（紀錄沒有停損單的變動）');
   add('照計畫出場', '看不出來');
   return out;
@@ -151,7 +170,7 @@ export async function settlement(c, attemptId, state) {
   const id = record.question.id;
   return {
     attempt_id: record.attempt_id, id, symbol: record.question.symbol, date: record.question.date,
-    days: record.days, complete: record.account_complete,
+    days: record.days_seen ?? record.days, complete: record.account_complete,
     remembered: !!record.remembered,
     differs: DIFFERS.includes(id),
     process: processList(record),
@@ -172,11 +191,12 @@ export async function view(c) {
   const active = state?.status === 'active' ? state : null;
   const next = questions.find(q => !recorded(q, log));
   const out = {
-    target: session.target, done: session.done.length,
+    target: session.target, done: session.done.length, mode: session.mode,
     total: questions.length,
     finished_count: questions.filter(q => recorded(q, log)).length,
     next: next ? { id: next.id, number: questions.indexOf(next) + 1 } : null,
     again: againList(all).filter(id => questions.some(q => q.id === id)),
+    again_left: againList(all).some(id => questions.some(q => q.id === id) && !session.done.some(x => questionOf(x) === id)),
     active: null, result: null, summary: null,
     screen: session.view,
   };

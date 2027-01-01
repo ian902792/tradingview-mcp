@@ -8,9 +8,11 @@ import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync, chmodSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { request } from 'node:http';
+import { spawn } from 'node:child_process';
 import { createActions, explain } from '../src/panel/actions.js';
 import { startPanel, runPanel } from '../src/panel/server.js';
-import { userResult, trips, view } from '../src/panel/view.js';
+import { userResult, processList, trips, view } from '../src/panel/view.js';
+import { startFakeCdp } from './helpers/fake-cdp.js';
 import { DRILL_LAYOUT_ID } from '../src/core/replay-drill.js';
 import { makePage, dateOf, SELECT } from './helpers/fake-drill-page.js';
 
@@ -160,6 +162,135 @@ describe('replay panel: flow', () => {
     await assert.rejects(() => t.actions.start(begin), e => /券商/.test(explain(e).error));
     assert.equal(t.page.sent.length, 0);
     assert.doesNotMatch(explain(new Error('unlisted 913.5 on 2099-01-01')).error, /\d/);
+  });
+});
+
+describe('replay panel: review regressions', () => {
+  it('never saves an old screen onto the next question', async () => {
+    const t = setup();
+    await t.actions.start(begin);
+    const old = await ids();
+    let release, entered;
+    const inside = new Promise(r => { entered = r; });
+    const wait = new Promise(r => { release = r; });
+    const slow = createActions(ctx, { pin() {}, unpin() {}, disconnect: async () => {},
+      tabs: { list: async () => { entered(); await wait; return { tabs: [{ index: 0, chart_id: DRILL_LAYOUT_ID }] }; }, switchTab: async () => ({ chart_id: DRILL_LAYOUT_ID, tab_id: 'T1' }) },
+      drillDeps: { evaluate: t.page.evaluate, getReplayApi: async () => {}, protectionRoot: join(dir, 'state') } });
+    const late = slow.finish({ ...old, decision: 'OLD' });
+    await inside;
+    await t.actions.finish(old);
+    await t.actions.start({ ...begin, fresh: false });
+    release();
+    await assert.rejects(() => late, e => /過期/.test(explain(e).error));
+    assert.deepEqual(records().map(r => r.question.id), ['Q01']);
+  });
+
+  it('keeps every record when the file ends without a newline or mid-line', async () => {
+    const t = setup();
+    await t.actions.start(begin);
+    await t.actions.finish(await ids());
+    const path = join(ctx.dir, 'log.jsonl');
+    for (const cut of [text => text.trimEnd(), text => `${text}{"torn":`]) {
+      const count = (await view(ctx)).finished_count;
+      writeFileSync(path, cut(readFileSync(path, 'utf8')));
+      await t.actions.start({ ...begin, mode: count === 1 ? 'next' : 'again' });
+      await t.actions.finish(await ids());
+      assert.equal((await view(ctx)).finished_count, 2);
+      await t.actions.again({ attempt_id: (await view(ctx)).result.attempt_id, again: true });
+    }
+    assert.equal(readFileSync(path, 'utf8').split('\n').filter(l => l.startsWith('{"attempt_id"')).length, 3);
+  });
+
+  it('shows the saved result even when the window file could not be written', async () => {
+    const t = setup();
+    await t.actions.start(begin);
+    mkdirSync(join(ctx.dir, 'panel.json.tmp'));
+    await t.actions.finish(await ids());
+    const v = await view(ctx);
+    assert.deepEqual([v.screen, v.result.id, v.done], ['result', 'Q01', 1]);
+  });
+
+  it('values an open position at the bar shown when saving, not at the last stop', async () => {
+    const t = setup({ page: makePage({ ranges: { 1: { high: 118, low: 99, close: 118 } } }) });
+    await t.actions.start(begin);
+    t.page.report.filledOrders = [{ id: 'b1', b: true, q: 2, p: 100, utm: t.page.bar().v[0] * 1000 }];
+    t.page.report.position = { qty: 2, price: 100 };
+    await t.page.window.TradingViewApi._replayApi.doJump('session_end');
+    await t.actions.finish(await ids());
+    const { result } = await view(ctx);
+    assert.deepEqual([result.mine.r, result.mine.estimated, result.days], [1.8, true, 1]);
+  });
+
+  it('does not call an account or an answer with missing fields a result', async () => {
+    writeFileSync(join(ctx.bank, 'answers.json'), JSON.stringify({ answers: [{ id: 'Q01', symbol: 'ABC', pick_date: dateOf(SELECT), triggered: true }] }));
+    const t = setup();
+    await t.actions.start(begin);
+    t.page.report = { position: { qty: 2, price: 100 } };
+    await t.actions.finish(await ids());
+    const { result } = await view(ctx);
+    assert.match(result.mine.text, /看不出來/);
+    assert.deepEqual(result.rule, { available: false });
+  });
+
+  it('judges the stop by the bar it happened on', () => {
+    const at = 1_700_000_000;
+    const value = processList({ account_complete: true, question: { pivot: 110, stop: 90 },
+      stops: [{ stop: 1, time: at + 2700, events: [{ type: 'stop', bar_time: at + 900 }] }],
+      filled_orders: [{ b: true, q: 1, p: 111, utm: at * 1000 }, { b: false, q: 1, p: 89, utm: (at + 1800) * 1000 }] });
+    assert.equal(value.find(x => x.label === '碰到停損後有賣出').value, '有');
+    assert.ok(!value.some(x => x.label === '等突破才買'));
+  });
+
+  it('keeps practising marked questions on "next"', async () => {
+    const t = setup();
+    for (const fresh of [true, false]) {
+      await t.actions.start({ ...begin, fresh });
+      await t.actions.finish(await ids());
+      await t.actions.again({ attempt_id: (await view(ctx)).result.attempt_id, again: true });
+    }
+    await t.actions.start({ ...begin, mode: 'again' });
+    await t.actions.finish(await ids());
+    assert.equal((await view(ctx)).again_left, true);
+    await t.actions.start({ mode: 'next', fresh: false });
+    assert.equal((await view(ctx)).active.id, 'Q02');
+  });
+
+  it('switches autoplay off only after the broker check', async () => {
+    const t = setup();
+    await t.actions.start(begin);
+    t.page.autoplay = true;
+    const api = t.page.window.TradingViewApi._replayApi;
+    const facade = api.activeReplayStrategyFacade;
+    api.activeReplayStrategyFacade = () => { t.page.broker = { metainfo: () => ({ id: 'IBKR' }) }; return facade(); };
+    await assert.rejects(async () => t.actions.next({ ...await ids(), decision: '先觀察' }), e => /券商/.test(explain(e).error));
+    assert.equal(t.page.autoplay, true);
+  });
+
+  it('clicks the practice tab by identity when the tab bar was reordered, or nothing', async () => {
+    // Runs in a child so that the real tab code talks to a fake CDP port.
+    const practice = { key: 'practice-key', active: false, layout: 'Drill', symbol: 'ABC' };
+    const other = { key: 'other-key', active: false, layout: 'Other', symbol: 'XYZ' };
+    let lists = 0;
+    const clicked = [];
+    const fake = await startFakeCdp({
+      targets: [{ id: 'other', url: 'https://www.tradingview.com/chart/other/' },
+        { id: 'practice', url: `https://www.tradingview.com/chart/${DRILL_LAYOUT_ID}/` }, { id: 'shell', url: 'file:///fake/window/index.html' }],
+      respond: (expression, target) => {
+        if (target === 'other') return { layout: other.layout, symbol: other.symbol };
+        if (target === 'practice') return { layout: practice.layout, symbol: practice.symbol };
+        if (expression.startsWith('!!document.querySelector')) return true;
+        if (expression.includes('Array.prototype.map.call')) return ++lists === 1 ? [other, practice] : [practice, other];
+        if (expression.includes('el.click()')) { clicked.push(expression.match(/getElementById\("([^"]+)"\)/)?.[1]); return true; }
+        return true;
+      },
+    });
+    try {
+      const code = `import { createActions } from './src/panel/actions.js';
+        await createActions(${JSON.stringify(ctx)}, { drill: { DRILL_LAYOUT_ID: '${DRILL_LAYOUT_ID}', start: async () => { process.exit(0); } } }).start({ fresh: true });`;
+      const child = spawn(process.execPath, ['--input-type=module', '-e', code], { env: { ...process.env, TV_CDP_PORT: String(fake.port) }, stdio: 'ignore' });
+      await new Promise(r => child.on('exit', r));
+      assert.deepEqual(clicked, ['practice-key']);
+    } finally { await fake.close(); }
   });
 });
 

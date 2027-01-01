@@ -74,7 +74,8 @@ const ACCOUNT_JS = `(function(){ ${UNWRAP}
   var r = ${API}._replayApi;
   var facade = r && f(r.activeReplayStrategyFacade());
   var rep = facade && f(facade.reportData());
-  return { replay: ${SESSION_JS}, report: !rep ? null : { position: rep.position || null, activeOrders: rep.activeOrders || [],
+  return { replay: ${SESSION_JS}, report: !rep ? null : {
+    unread: !Array.isArray(rep.filledOrders) || !Array.isArray(rep.trades), position: rep.position || null, activeOrders: rep.activeOrders || [],
     filledOrders: rep.filledOrders || [], trades: rep.trades || [], performance: (rep.performance && rep.performance.all) || null } };
 })()`;
 
@@ -204,6 +205,11 @@ async function saveState(d, state) {
   await writeFile(`${statePath(d)}.tmp`, JSON.stringify(state));
   await rename(`${statePath(d)}.tmp`, statePath(d));
 }
+// A caller acting on what it showed the user passes `expect`; checked under the command lock.
+const checkExpected = (state, expect) => {
+  if (expect && (state.attempt_id !== expect.attempt_id || state.stops.at(-1)?.stop !== expect.stop_number))
+    throw new Error('Stale screen: the question or stop changed. Nothing was done.');
+};
 async function activeState(d) {
   const state = await loadState(d);
   if (!state || state.status !== 'active') throw new Error('No drill in progress. Use replay_drill_start first.');
@@ -458,9 +464,12 @@ async function waitForPlay(d, seconds) {
   return d.evaluate(waitPlayJs(seconds * 1000), { awaitPromise: true, timeoutMs: (seconds + 10) * 1000 });
 }
 
+// Checked and switched off in one evaluation.
+const PLAY_OFF_JS = `(function(){ ${UNWRAP} var r = ${API}._replayApi; if (f(r.isAutoplayStarted())) r.toggleAutoplay(); return true; })()`;
+
 // Native play off, and no new 15m bar for 400ms.
 async function settle(d, state) {
-  if (await d.run(flag('isAutoplayStarted'))) await d.run(`${API}._replayApi.toggleAutoplay(), true`);
+  await guarded(d, PLAY_OFF_JS);
   let last = -1;
   for (let i = 0; i < 25; i++) {
     const snap = await d.run(snapshotJs(state.last_time));
@@ -516,8 +525,9 @@ export async function next({ _deps, ...options } = {}) {
   return locked(d, () => runNext(d, options));
 }
 
-async function runNext(d, { decision, reason, wait_play, wait_seconds }) {
+async function runNext(d, { decision, reason, wait_play, wait_seconds, expect }) {
   const state = await activeState(d);
+  checkExpected(state, expect);
   if (state.ended) throw new Error('This question has ended (60 days). Use replay_drill_finish.');
   note(state, state.stops.at(-1)?.stop, decision, reason);
   await saveState(d, state);
@@ -635,9 +645,9 @@ async function runStart(d, { log_path, rerun, ...input }) {
     const unsaved = open.report.trades.some(t => !previous?.saved_trades?.includes(tradeKey(t)))
       || [...open.report.filledOrders, ...open.report.activeOrders].some(o => !previous?.saved_orders?.includes(o.id));
     if (unsaved) throw new Error('The replay account has trades or orders that no drill recorded; changing the symbol would erase them. Save or reset them in TradingView first.');
-    if (await d.run(flag('isAutoplayStarted'))) await d.run(`${API}._replayApi.toggleAutoplay(), true`);
+    await guarded(d, PLAY_OFF_JS);
   }
-  await d.run(HIDE_SIDEBAR_JS);
+  await guarded(d, HIDE_SIDEBAR_JS);
 
   // Both charts: daily on the left, 15m on the right.
   for (const [i, resolution] of [[0, '1D'], [1, '15']]) {
@@ -729,8 +739,18 @@ async function markFinished(d, state, record) {
     without_decision: record.stops.filter(s => !s.decision).map(s => s.stop) };
 }
 
-async function runFinish(d, { decision, reason, decisions, incomplete, remembered }) {
+// The newest bar the replay shows now; no bar when it cannot be told (unread, or rewound).
+function seenAt(state, snap) {
+  const bar = snap?.m15.at(-1);
+  if (!bar || bar[0] < state.last_time) return { last_bar: null };
+  const day = localParts(bar[0], snap.timezone).date;
+  const more = new Set(snap.m15.map(b => localParts(b[0], snap.timezone).date).filter(x => x > state.day));
+  return { last_day: day, last_bar: barObj(bar), days_seen: state.dates.length - 1 + more.size };
+}
+
+async function runFinish(d, { decision, reason, decisions, incomplete, remembered, expect }) {
   const state = await activeState(d);
+  checkExpected(state, expect);
   // A retry after the record was written must not append it again.
   const written = (await readRecords(state.log_path).catch(() => [])).find(r => r.attempt_id === state.attempt_id);
   if (written) return markFinished(d, state, written);
@@ -744,16 +764,19 @@ async function runFinish(d, { decision, reason, decisions, incomplete, remembere
   await saveState(d, state);
 
   // Only the account of this question's own replay counts as complete.
-  let report = null, problem;
+  let report = null, problem, seen = { last_bar: null };
   try {
     await d.getReplayApi();
-    const now = await d.run(ACCOUNT_JS);
+    // Account and bars in one evaluation: the replay may have been played on since the last stop.
+    const both = await d.run(`(function(){ var snap = null; try { snap = ${snapshotJs(0)}; } catch (e) {}
+      return { account: ${ACCOUNT_JS}, snap: snap }; })()`);
+    const now = both.account;
     const where = elsewhere(state, now.replay);
     if (where === 'closed') problem = 'Replay is closed.';
     else if (where) problem = OTHER;
     else if (!now.report) problem = 'The replay account cannot be read.';
     else if (wasReset(state, now.report)) problem = 'The replay account was reset.';
-    else report = now.report;
+    else { report = now.report; seen = seenAt(state, both.snap); }
   } catch (e) { problem = `TradingView cannot be read (${e.message}).`; }
   if (problem && !incomplete)
     throw new Error(`Incomplete account data, nothing was written and the question stays open. ${problem} Show this question's replay and finish again, or, only if the user agrees to lose what happened after the last stop, pass incomplete: true.`);
@@ -764,14 +787,16 @@ async function runFinish(d, { decision, reason, decisions, incomplete, remembere
     question: { id: state.id, symbol: state.symbol, date: state.date, pivot: state.pivot, stop: state.stop, close: state.close, price_factor: state.price_factor },
     days: state.dates.length - 1, stops: state.stops,
     account_read: problem ? 'last_stop' : 'live', account_complete: !problem, ...(problem && { incomplete_reason: problem }),
-    last_day: state.day, last_bar: state.last_bar ?? null,
+    ...seen, ...(report?.unread && { fills_unread: true }),
     position: report?.position ?? null, trades: report?.trades ?? [], filled_orders: report?.filledOrders ?? [],
     active_orders: report?.activeOrders ?? [], performance: report?.performance ?? null,
     ...(remembered === true && { remembered: true }),
   };
   try {
     await mkdir(dirname(state.log_path), { recursive: true });
-    await appendFile(state.log_path, `${JSON.stringify(record)}\n`);
+    // A cut-off last line must not swallow this record, nor lose the one it holds.
+    const before = await readFile(state.log_path, 'utf8').catch(e => { if (e.code === 'ENOENT') return ''; throw e; });
+    await appendFile(state.log_path, `${before && !before.endsWith('\n') ? '\n' : ''}${JSON.stringify(record)}\n`);
     if (!(await readRecords(state.log_path)).some(r => r.attempt_id === record.attempt_id)) throw new Error('the record did not read back');
   } catch (e) {
     throw new Error(`Record not saved to ${state.log_path}: ${e.message}. The question stays open; fix this and run replay_drill_finish again.`);
