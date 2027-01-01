@@ -23,7 +23,7 @@ export function makePage({ ranges = {}, broker = null, layout = DRILL_LAYOUT_ID 
     }
   }
   const p = {
-    cursor: -1, old: -1, lag: [0, 0], stale: [0, 0], calls: [], sent: [], clock: () => 0, startSubs: [], on: false,
+    cursor: -1, old: -1, lag: [0, 0], stale: [0, 0], selects: 0, relag: null, calls: [], sent: [], clock: () => 0, startSubs: [], on: false,
     get started() { return this.on; }, set started(v) { this.on = v; for (const f of [...this.startSubs]) f(v); }, autoplay: false, subs: [], jumps: [], stuck: 0, onJump: null,
     report: { position: { qty: 0, price: null }, activeOrders: [], filledOrders: [], trades: [], performance: { all: {} } },
     symbols: ['X:OLD', 'X:OLD'], resolutions: ['1D', '15'], layout, broker,
@@ -57,7 +57,9 @@ export function makePage({ ranges = {}, broker = null, layout = DRILL_LAYOUT_ID 
     async selectDate(ms) {
       p.sent.push(p.clock());
       // Open replay keeps the old bars for `lag` reads of each chart.
-      if (p.started) p.old = p.cursor;
+      if (p.selects++) p.lag = p.relag ?? p.lag;
+      // A chart still showing older bars keeps them.
+      if (p.started && !p.stale.some(n => n > 0)) p.old = p.cursor;
       p.stale = p.started ? [...p.lag] : [0, 0];
       p.started = true;
       p.cursor = m15.findLastIndex(b => b.v[0] <= ms / 1000);
