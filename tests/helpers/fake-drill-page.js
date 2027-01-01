@@ -23,7 +23,7 @@ export function makePage({ ranges = {}, broker = null, layout = DRILL_LAYOUT_ID 
     }
   }
   const p = {
-    cursor: -1, old: -1, lag: [0, 0], stale: [0, 0], selects: 0, relag: null, calls: [], sent: [], clock: () => 0, startSubs: [], on: false,
+    cursor: -1, old: -1, lag: [0, 0], stale: [0, 0], selects: 0, relag: null, short: 0, calls: [], sent: [], clock: () => 0, startSubs: [], on: false,
     get started() { return this.on; }, set started(v) { this.on = v; for (const f of [...this.startSubs]) f(v); }, autoplay: false, subs: [], jumps: [], stuck: 0, onJump: null,
     report: { position: { qty: 0, price: null }, activeOrders: [], filledOrders: [], trades: [], performance: { all: {} } },
     symbols: ['X:OLD', 'X:OLD'], resolutions: ['1D', '15'], layout, broker,
@@ -46,7 +46,8 @@ export function makePage({ ranges = {}, broker = null, layout = DRILL_LAYOUT_ID 
     symbolExt: () => ({ timezone: 'UTC', session: '1430-2100' }),
     _chartWidget: { model: () => ({ model: () => ({ mainSeries: () => ({ bars: () => {
       const at = p.stale[i] > 0 && p.stale[i]-- ? p.old : p.cursor;
-      return series(i === 0 ? daily(at) : shown(at).map(b => b.v));
+      // `short`: reads of the 15m chart that still lack its newest bar.
+      return series(i === 0 ? daily(at) : shown(p.short > 0 && p.short-- ? at - 1 : at).map(b => b.v));
     } }) }) }) },
   });
   const watched = get => ({ value: get, subscribe: f => p.subs.push(f), unsubscribe: f => { p.subs = p.subs.filter(x => x !== f); } });

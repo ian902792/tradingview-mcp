@@ -150,6 +150,17 @@ describe('replay panel embedded', { skip: binary ? false : 'no headless browser 
     await tab.js("document.querySelector('[data-name=order-panel]').remove()");
     await until(async () => (await rect()).right === first.right, 'the panel to move back');
 
+    // A narrow window: 280px are left of the order panel.
+    const size = width => tab.cdp.Emulation.setDeviceMetricsOverride({ width, height: 800, deviceScaleFactor: 1, mobile: false });
+    await size(640);
+    await tab.js(`const n = document.createElement('div'); n.dataset.name = 'order-panel'; n.style.cssText = 'position:fixed;right:45px;width:315px;top:40px;bottom:0;background:#333'; document.body.append(n);`);
+    await until(async () => (await rect()).right <= 280, 'the panel to fit beside the order panel');
+    assert.ok((await rect()).x >= 0);
+    assert.equal(await tab.js("[100, 300, 500, 700].some(y => document.elementFromPoint(285, y)?.closest('#tvrp'))"), false);
+    await tab.js("document.querySelector('[data-name=order-panel]').remove()");
+    await size(1280);
+    await until(async () => (await rect()).right === first.right, 'the panel at full width again');
+
     const grab = await tab.js("(() => { const r = document.getElementById('tvrp-title').getBoundingClientRect(); return [r.x + 10, r.y + r.height / 2]; })()");
     const events = await tab.js('fake.chartEvents');
     await tab.mouse('mousePressed', grab[0], grab[1]);

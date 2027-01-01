@@ -695,7 +695,12 @@ async function runStart(d, { log_path, rerun, ...input }) {
     bar_times: [], day: q.date, day_complete: false, dates: [q.date], last_time: 0, fired: [], seen: [], stops: [], quiet: 0, warnings: [],
   };
 
-  // Finish the selection day if the 15m chart is not at its close.
+  // Finish the selection day if the 15m chart is not at its close. Its last bar may only be late to
+  // arrive, and a jump from the close would go into the next day: give it 2s first.
+  for (let i = 0; i < 8 && !endsSession(snap.m15.at(-1), snap); i++) {
+    await d.sleep(250);
+    snap = await d.run(snapshotJs(0));
+  }
   let last = snap.daily.at(-1);
   state.last_time = snap.m15.at(-1)[0];
   if (!endsSession(snap.m15.at(-1), snap)) {
@@ -704,7 +709,9 @@ async function runStart(d, { log_path, rerun, ...input }) {
     last = snap.daily.at(-1);
     state.last_time = snap.m15.at(-1)[0];
   }
-  if (day(snap.daily.at(-1)) !== q.date) throw new Error(`The replay is at ${day(snap.daily.at(-1))}, not the selection date ${q.date}.`);
+  // Both charts again: nothing of a later day may be saved or shown.
+  if (day(snap.daily.at(-1)) !== q.date || day(snap.m15.at(-1)) !== q.date || !endsSession(snap.m15.at(-1), snap))
+    throw new Error(`Replay did not reach the selection date ${q.date}: a chart does not end at its close. Nothing was saved; check the chart, then press it again.`);
   const off = Math.abs(last[4] - q.close) / q.close;
   if (off > NEAR)
     throw new Error(`Price basis mismatch: the chart closed ${q.date} at ${last[4]}, the question says ${q.close} (${(off * 100).toFixed(2)}% apart). Check split/dividend adjustment; stopped here.`);

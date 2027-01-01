@@ -24,12 +24,12 @@ export function panelClient({ css, prefs, binding }, mountPanel) {
   const style = node('style', 'tvrp-style');
   // all:revert keeps TradingView's own element styles out; every rule is under #tvrp.
   style.textContent = '#tvrp,#tvrp *{all:revert}\n' + css + `
-#tvrp{position:fixed;z-index:150;width:320px;display:flex;flex-direction:column;background:var(--bg);border:1px solid var(--line);border-radius:10px;box-shadow:0 6px 24px rgba(0,0,0,.35);overflow:hidden}
-#tvrp #tvrp-head{display:flex;align-items:center;gap:6px;padding:6px 8px;cursor:move;user-select:none;touch-action:none;border-bottom:1px solid var(--line)}
+#tvrp{box-sizing:border-box;position:fixed;z-index:150;display:flex;flex-direction:column;background:var(--bg);border:1px solid var(--line);border-radius:10px;box-shadow:0 6px 24px rgba(0,0,0,.35);overflow:hidden}
+#tvrp #tvrp-head{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:6px 8px;cursor:move;user-select:none;touch-action:none;border-bottom:1px solid var(--line)}
 #tvrp #tvrp-title{flex:1;font-weight:600}
 #tvrp #tvrp-head button{padding:2px 8px;font-size:12px}
 #tvrp #tvrp-body{overflow:auto;overscroll-behavior:contain;padding:12px;min-height:0}
-#tvrp.collapsed{width:230px}#tvrp.collapsed #tvrp-body{display:none}#tvrp.collapsed #tvrp-head{border-bottom:0}`;
+#tvrp.collapsed #tvrp-body{display:none}#tvrp.collapsed #tvrp-head{border-bottom:0}`;
   const box = node('div', 'tvrp');
   const head = node('div', 'tvrp-head');
   const body = node('div', 'tvrp-body', '載入中…');
@@ -61,7 +61,8 @@ export function panelClient({ css, prefs, binding }, mountPanel) {
     let edge = center ? center.right : window.innerWidth - 45;
     for (const selector of ['.layout__area--right', '[data-name="order-panel"]', '[data-name="order-dialog"]']) {
       const r = rectOf(selector);
-      if (r && r.height > 100 && r.left > window.innerWidth / 3 && r.left < edge) edge = r.left;
+      // A floating order window in the left half is not the right-hand panel.
+      if (r && r.height > 100 && r.left + r.width / 2 > window.innerWidth / 2 && r.left < edge) edge = r.left;
     }
     return { edge, top: center ? center.top : 40 };
   }
@@ -71,13 +72,15 @@ export function panelClient({ css, prefs, binding }, mountPanel) {
     const { edge, top: chartTop } = bounds();
     box.classList.toggle('collapsed', pos.collapsed);
     fold.textContent = pos.collapsed ? '展開' : '收合';
-    const width = box.offsetWidth;
+    // Never wider than what is left of the order panel.
+    const width = Math.max(0, Math.min(pos.collapsed ? 230 : 320, edge));
+    box.style.width = `${width}px`;
     // Default: inside the top right corner, left of the price scale, so the newest bars stay in view
     // as far as a panel there can.
     const right = clamp(pos.right ?? 70, edge - width);
     const top = clamp(pos.top ?? chartTop + 40, window.innerHeight - 40);
     shown = { right, top, edge };
-    box.style.left = `${Math.max(0, edge - right - width)}px`;
+    box.style.left = `${edge - right - width}px`;
     box.style.top = `${top}px`;
     box.style.maxHeight = `${window.innerHeight - top - 8}px`;
   }
@@ -125,7 +128,8 @@ export function panelClient({ css, prefs, binding }, mountPanel) {
     if (!e.isTrusted) return;
     close.disabled = true;
     close.textContent = '關閉中…';
-    api('close', {});
+    // No answer: the program is gone, so the panel takes itself out.
+    api('close', {}).then(r => { if (!r.ok) window.__tvrp?.remove(); });
   };
 
   let recheck = () => { window[binding](JSON.stringify({ id: ++seq, n: 'recheck' })); };

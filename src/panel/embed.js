@@ -6,7 +6,7 @@
 import CDP from 'chrome-remote-interface';
 import { createServer, connect } from 'node:net';
 import { watch } from 'node:fs';
-import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import { readFile, writeFile, rename, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { CDP_HOST, CDP_PORT, assertCdpAllowed, withTimeout } from '../connection.js';
 import { loadProtection, ROOT } from '../layout-safety.js';
@@ -152,7 +152,9 @@ export async function runEmbed(options = {}) {
   async function savePrefs(b) {
     const n = v => (Number.isFinite(v) ? Math.round(v) : undefined);
     await mkdir(context.dir, { recursive: true });
-    await writeFile(prefsPath, JSON.stringify({ right: n(b?.right), top: n(b?.top), collapsed: b?.collapsed === true }));
+    // Renamed into place: a read never sees half a file.
+    await writeFile(`${prefsPath}.tmp`, JSON.stringify({ right: n(b?.right), top: n(b?.top), collapsed: b?.collapsed === true }));
+    await rename(`${prefsPath}.tmp`, prefsPath);
   }
 
   async function message({ name, payload, executionContextId }) {

@@ -129,6 +129,19 @@ describe('replay drill start', () => {
     assert.equal(stuck.page.selects, 2);
   });
 
+  it('waits for a late last 15m bar, and saves nothing when the close jump went into the next day', async () => {
+    const late = await setup();
+    late.page.short = 3;
+    assert.equal((await late.begin()).date, dateOf(SELECT));
+    assert.deepEqual(late.page.jumps, []);
+    rmSync(join(dir, 'drill'), { recursive: true, force: true });
+    const t = await setup();
+    t.page.short = 1e6;
+    await assert.rejects(() => t.begin(), /did not reach the selection date.*press it again/);
+    assert.deepEqual(t.page.jumps, ['session_end']);
+    assert.throws(() => readFileSync(join(dir, 'drill', 'state.json')), /ENOENT/);
+  });
+
   it('takes a decision on the selection day, recorded as stop 0', async () => {
     const t = await setup({ ranges: { 1: { high: 111 } } });
     const log = join(dir, 'log.jsonl');
