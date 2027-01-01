@@ -378,9 +378,11 @@ export async function closeTab() {
  * in the shell window, confirms the tab bar now shows it as active, then
  * re-attaches the CDP client so subsequent reads follow it.
  */
-export async function switchTab({ index }) {
+export async function switchTab({ index, tab_key, chart_id }) {
   const tabs = await list();
-  const idx = Number(index);
+  // tab_key / chart_id name the tab itself: the bar may have been reordered since it was listed.
+  const idx = tab_key ? tabs.tabs.findIndex(t => t.tab_key === tab_key) : Number(index);
+  if (chart_id && tabs.tabs[idx]?.chart_id !== chart_id) throw new Error(`Tab is no longer showing chart ${chart_id}; nothing was clicked.`);
   if (!Number.isInteger(idx) || idx < 0 || idx >= tabs.tab_count) {
     throw new Error(`Tab index ${index} out of range (have ${tabs.tab_count} tabs, 0-${tabs.tab_count - 1})`);
   }
