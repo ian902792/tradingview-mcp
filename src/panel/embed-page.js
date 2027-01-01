@@ -29,13 +29,29 @@ export function panelClient({ css, prefs, binding }, mountPanel) {
 #tvrp #tvrp-title{flex:1;font-weight:600}
 #tvrp #tvrp-head button{padding:2px 8px;font-size:12px}
 #tvrp #tvrp-body{overflow:auto;overscroll-behavior:contain;padding:12px;min-height:0}
-#tvrp.collapsed #tvrp-body{display:none}#tvrp.collapsed #tvrp-head{border-bottom:0}`;
+#tvrp [hidden]{display:none}#tvrp.collapsed #tvrp-body{display:none}#tvrp.collapsed #tvrp-head{border-bottom:0}
+#tvrp.dock{border-radius:0;box-shadow:none}
+#tvrp.dock #tvrp-body{padding:6px 12px;flex:1}
+#tvrp.dock .cols{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));grid-template-areas:'a b c';gap:0 18px;align-items:start}
+#tvrp.dock.two .cols{grid-template-columns:repeat(2,minmax(0,1fr));grid-template-areas:'a c' 'b c'}
+#tvrp.dock .c1{grid-area:a}#tvrp.dock .c2{grid-area:b}#tvrp.dock .c3{grid-area:c}
+#tvrp.dock h3{margin:4px 0}
+#tvrp.dock ul{margin:2px 0}
+#tvrp.dock dl{margin:4px 0;gap:2px 10px}
+#tvrp.dock dl.facts{grid-template-columns:auto 1fr auto 1fr}
+#tvrp.dock button{padding:3px 10px}
+#tvrp.dock input{padding:3px 8px}
+#tvrp.dock button.go{margin-top:6px}
+#tvrp.dock .col{display:flex;flex-wrap:wrap}
+#tvrp.dock .acts{display:flex;flex-wrap:wrap;gap:0 6px;align-items:flex-end}
+#tvrp.dock .acts button{width:auto;flex:1;margin-top:6px}`;
   const box = node('div', 'tvrp');
   const head = node('div', 'tvrp-head');
   const body = node('div', 'tvrp-body', '載入中…');
+  const home = node('button', 'tvrp-home', '回到底部');
   const fold = node('button', 'tvrp-fold');
   const close = node('button', 'tvrp-close', '關閉面板');
-  head.append(node('span', 'tvrp-title', '重播練習'), fold, close);
+  head.append(node('span', 'tvrp-title', '重播練習'), home, fold, close);
   box.append(head, body);
   document.head.append(style);
   document.body.append(box);
@@ -51,6 +67,8 @@ export function panelClient({ css, prefs, binding }, mountPanel) {
 
   const pos = { right: prefs.right, top: prefs.top, collapsed: !!prefs.collapsed };
   const save = () => api('prefs', { right: pos.right, top: pos.top, collapsed: pos.collapsed });
+  // Only a panel that was dragged has a place of its own.
+  const floating = () => Number.isFinite(pos.right) && Number.isFinite(pos.top);
   const rectOf = selector => {
     const r = document.querySelector(selector)?.getBoundingClientRect();
     return r && r.width > 0 && r.height > 0 ? r : null;
@@ -67,22 +85,57 @@ export function panelClient({ css, prefs, binding }, mountPanel) {
     return { edge, top: center ? center.top : 40 };
   }
   const clamp = (v, max) => Math.max(0, Math.min(v, Math.max(0, max)));
-  let shown = { right: 0, top: 0, edge: 0 };
+  let shown = { edge: 0 };
+  // Where the charts' bottom panel is (the replay account), when it is tall enough to hold us.
+  function dockArea(edge) {
+    const r = rectOf('.layout__area--bottom');
+    if (!r) return null;
+    const area = { left: r.left, top: r.top, width: Math.min(r.right, edge) - r.left, height: Math.min(r.bottom, window.innerHeight) - r.top };
+    return area.height >= 250 && area.width >= 520 ? area : null;
+  }
+  // The left side of the right-hand (15m) chart.
+  function intradayLeft(edge) {
+    const charts = [...document.querySelectorAll('.layout__area--center .chart-container')]
+      .map(e => e.getBoundingClientRect()).filter(r => r.width > 0).sort((a, b) => a.left - b.left);
+    if (charts.length > 1) return charts[charts.length - 1].left;
+    const center = rectOf('.layout__area--center');
+    return center ? center.left + center.width / 2 : edge / 2;
+  }
+  const set = (left, top, width, height, maxHeight) => Object.assign(box.style,
+    { left: `${left}px`, top: `${top}px`, width: `${width}px`, height, maxHeight });
   function place() {
+    watchSizes();
     const { edge, top: chartTop } = bounds();
+    const area = floating() ? null : dockArea(edge);
+    const docked = !!area && !pos.collapsed;
     box.classList.toggle('collapsed', pos.collapsed);
+    box.classList.toggle('dock', docked);
+    box.classList.toggle('two', docked && area.width < 860);
+    home.hidden = !floating();
     fold.textContent = pos.collapsed ? '展開' : '收合';
     // Never wider than what is left of the order panel.
-    const width = Math.max(0, Math.min(pos.collapsed ? 230 : 320, edge));
-    box.style.width = `${width}px`;
-    // Default: inside the top right corner, left of the price scale, so the newest bars stay in view
-    // as far as a panel there can.
-    const right = clamp(pos.right ?? 70, edge - width);
-    const top = clamp(pos.top ?? chartTop + 40, window.innerHeight - 40);
-    shown = { right, top, edge };
-    box.style.left = `${edge - right - width}px`;
-    box.style.top = `${top}px`;
-    box.style.maxHeight = `${window.innerHeight - top - 8}px`;
+    const width = Math.max(0, Math.min(pos.collapsed ? 300 : 320, edge));
+    let left, top, right = 0;
+    if (docked) {
+      ({ left, top } = area);
+      set(left, top, area.width, `${area.height}px`, 'none');
+    } else {
+      if (floating()) {
+        right = clamp(pos.right, edge - width);
+        left = edge - right - width;
+        top = clamp(pos.top, window.innerHeight - 40);
+      } else if (area) {
+        // Folded: the title bar alone, in the top right corner of the bottom panel.
+        left = area.left + area.width - width;
+        top = area.top;
+      } else {
+        // No bottom panel to sit on: upright, inside the left of the 15m chart, off its newest bars.
+        left = clamp(intradayLeft(edge) + 8, edge - width);
+        top = clamp(chartTop + 40, window.innerHeight - 40);
+      }
+      set(left, top, width, '', `${window.innerHeight - top - 8}px`);
+    }
+    shown = { edge };
   }
   const theme = () => {
     const c = document.documentElement.classList;
@@ -95,8 +148,14 @@ export function panelClient({ css, prefs, binding }, mountPanel) {
     requestAnimationFrame(() => { queued = false; place(); });
   };
   const resize = new ResizeObserver(later);
-  const center = document.querySelector('.layout__area--center');
-  if (center) resize.observe(center);
+  const watched = new Set();
+  // The areas may appear after us. Observing one twice would report it again, and loop.
+  function watchSizes() {
+    for (const selector of ['.layout__area--center', '.layout__area--bottom', '.layout__area--right']) {
+      const area = document.querySelector(selector);
+      if (area && !watched.has(area)) { watched.add(area); resize.observe(area); }
+    }
+  }
   const added = new MutationObserver(later);
   added.observe(document.body, { childList: true, subtree: true });
   const themed = new MutationObserver(theme);
@@ -112,17 +171,29 @@ export function panelClient({ css, prefs, binding }, mountPanel) {
     if (!e.isTrusted || e.button !== 0 || e.target.closest('button')) return;
     e.preventDefault();
     head.setPointerCapture(e.pointerId);
-    drag = { x: e.clientX, y: e.clientY, right: shown.right, top: shown.top };
+    drag = { x: e.clientX, y: e.clientY, rect: box.getBoundingClientRect(), moved: false };
   });
   head.addEventListener('pointermove', e => {
     if (!drag) return;
-    pos.right = clamp(drag.right - (e.clientX - drag.x), shown.edge - box.offsetWidth);
-    pos.top = clamp(drag.top + (e.clientY - drag.y), window.innerHeight - 40);
+    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    // A click on the title bar must not undock.
+    if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+    const width = Math.max(0, Math.min(pos.collapsed ? 300 : 320, shown.edge));
+    // A docked panel turns upright under the pointer.
+    if (!drag.moved) Object.assign(drag, { moved: true, left: drag.x - Math.min(drag.x - drag.rect.left, width / 2) });
+    pos.right = clamp(shown.edge - width - (drag.left + dx), shown.edge - width);
+    pos.top = clamp(drag.rect.top + dy, window.innerHeight - 40);
     place();
   });
-  const drop = () => { if (drag) { drag = null; save(); } };
+  const drop = () => { if (drag?.moved) save(); drag = null; };
   head.addEventListener('pointerup', drop);
   head.addEventListener('pointercancel', drop);
+  home.onclick = e => {
+    if (!e.isTrusted) return;
+    pos.right = pos.top = undefined;
+    place();
+    save();
+  };
   fold.onclick = e => { if (!e.isTrusted) return; pos.collapsed = !pos.collapsed; place(); save(); };
   close.onclick = e => {
     if (!e.isTrusted) return;
@@ -142,6 +213,7 @@ export function panelClient({ css, prefs, binding }, mountPanel) {
     ack: id => clearTimeout(pending.get(id)?.timer),
     reply: (id, result) => { const p = pending.get(id); if (p) { pending.delete(id); clearTimeout(p.timer); p.resolve(result); } },
     update: view => { ui.update(view); later(); },
+    progress: date => ui.progress(date),
     remove() {
       for (const o of [resize, added, themed]) o.disconnect();
       window.removeEventListener('resize', later);

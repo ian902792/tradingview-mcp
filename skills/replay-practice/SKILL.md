@@ -61,6 +61,7 @@ A warning with `missed_by_day_jump` (or `jump_overshot`) means an event was only
 Double-click `scripts/重播練習.command` (macOS): the panel appears inside the "STL 重播練習" tab and runs the same drill (pick, start, decide at each stop, see the result). The terminal window can be closed.
 
 - By hand: `TV_CDP_PORT=9223 node src/cli/index.js replay panel --embed [--background]`. The program ends when "關閉面板" is pressed or the tab, TradingView or the connection goes away (log: `~/.tradingview-mcp/replay-drill/embed.log`). Starting it again only shows the panel again.
+- It docks over the bottom "Replay Trading" account panel (fold it to see TradingView's own account panel). With that panel closed or under 250px it stands upright inside the left of the 15m chart. A dragged panel keeps its place; "回到底部" docks it again. A fast-forward shows the date it has reached.
 - The pivot and the stop are drawn on both charts while a question is open: locked, not saved with the layout, and only these are removed afterwards.
 - If the panel cannot be put in the tab, the `.command` opens the old narrow window instead (`replay panel --open`, on 127.0.0.1; closing its terminal stops it).
 - The user opens the "STL 重播練習" tab first; the buttons switch to it and touch no other tab. It never places an order and asks TradingView nothing until a button is pressed.

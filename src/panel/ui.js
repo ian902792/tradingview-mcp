@@ -49,6 +49,7 @@ export function mountPanel(app, { api, lost, repoll = false }) {
   let S = null;
   let busy = false;
   let message = null;
+  let progress = null; // the date a running fast-forward has reached
   const ui = { task: 'next', target: 3, decision: null, reason: null, own: '', key: '', confirmEnd: false };
 
   const num = v => (Number.isFinite(v) ? String(Math.round(v * 100) / 100) : '—');
@@ -64,14 +65,25 @@ export function mountPanel(app, { api, lost, repoll = false }) {
   }
   const button = (label, onclick, props = {}) => el('button', { type: 'button', onclick, ...props }, label);
   const pick = (label, on, onclick, props = {}) => button(label, onclick, { 'aria-pressed': String(on), ...props });
-  const rows = list => el('dl', {}, list.map(([k, v]) => [el('dt', {}, k), el('dd', {}, v)]));
+  const rows = (list, props) => el('dl', props, list.map(([k, v]) => [el('dt', {}, k), el('dd', {}, v)]));
+  // Three groups: stacked in a narrow panel, side by side in a docked one.
+  const columns = (...groups) => groups.map((g, i) => el('div', { class: `c${i + 1}` }, g));
+  const working = () => (progress ? `快轉中：已到 ${progress}` : '快轉中…');
 
   // One request at a time; every button is disabled until it answers.
   async function act(name, body) {
     if (busy) return;
     busy = true;
     message = null;
+    progress = null;
     render();
+    // The window has no push: it reads the local files while a fast-forward runs.
+    const follow = repoll && name === 'next' ? setInterval(async () => {
+      try {
+        const { ok, data } = await api('state');
+        if (ok && busy && data.active) { progress = data.active.reached; render(); }
+      } catch { /* the action's own answer reports it */ }
+    }, 2000) : null;
     try {
       const { ok, data } = await api(name, body);
       if (data.state) S = data.state;
@@ -79,7 +91,9 @@ export function mountPanel(app, { api, lost, repoll = false }) {
     } catch {
       message = { text: lost };
     }
+    clearInterval(follow);
     busy = false;
+    progress = null;
     render();
   }
 
@@ -98,25 +112,23 @@ export function mountPanel(app, { api, lost, repoll = false }) {
 
   function startScreen() {
     const active = S.active;
-    const out = [el('h2', {}, '今天練什麼？'),
+    const head = [el('h2', {}, '今天練什麼？'),
       el('div', { class: 'm' }, `已做過個股 ${S.finished_count}／${S.total} 題`)];
     if (active) {
-      out.push(el('div', { class: 'note' }, `${active.id}（第 ${active.number}／${S.total} 題）還沒存檔。`),
+      return columns(head, el('div', { class: 'note' }, `${active.id}（第 ${active.number}／${S.total} 題）還沒存檔。`),
         button('接著上次那一題', () => act('show', { screen: 'stop' }), { class: 'go', disabled: off() }));
-      return out;
     }
     const task = ui.task === 'again' && !S.again.length ? 'next' : ui.task;
     const option = (id, title, sub, disabled) => pick([el('b', {}, title), el('br'), el('span', { class: 'm' }, sub)],
       task === id, () => { ui.task = id; render(); }, { disabled: disabled || off() });
-    out.push(el('h3', {}, '任務'), el('div', { class: 'col' },
+    const tasks = [el('h3', {}, '任務'), el('div', { class: 'col' },
       option('next', '個股：做或不做', S.next ? `下一題是第 ${S.next.number}／${S.total} 題` : '20 題都做過了', !S.next),
       option('nq', 'NQ1!：現在該進攻還是防守', '準備中', true),
-      S.again.length ? option('again', '重練想再練的題', `${S.again.join('、')}（舊紀錄保留）`) : null));
-    out.push(el('h3', {}, '份量'), el('div', { class: 'row' }, [[1, '1 題'], [3, '3 題'], [null, '做到我停']]
-      .map(([v, label]) => pick(label, ui.target === v, () => { ui.target = v; render(); }, { disabled: off() }))));
-    out.push(button(off() ? '快轉中…' : '開始', () => act('start', { mode: task, target: ui.target, fresh: true }),
-      { class: 'go', disabled: off() || (task === 'next' && !S.next) }));
-    return out;
+      S.again.length ? option('again', '重練想再練的題', `${S.again.join('、')}（舊紀錄保留）`) : null)];
+    return columns(head, tasks, [el('h3', {}, '份量'), el('div', { class: 'row' }, [[1, '1 題'], [3, '3 題'], [null, '做到我停']]
+      .map(([v, label]) => pick(label, ui.target === v, () => { ui.target = v; render(); }, { disabled: off() }))),
+      button(off() ? working() : '開始', () => act('start', { mode: task, target: ui.target, fresh: true }),
+        { class: 'go', disabled: off() || (task === 'next' && !S.next) })]);
   }
 
   const off = () => busy || !!S?.busy;
@@ -141,40 +153,42 @@ export function mountPanel(app, { api, lost, repoll = false }) {
     const distance = base > 0 ? `（距${a.position ? '均價' : '樞紐'} ${((a.stop_price - base) / base * 100).toFixed(1)}%）` : '';
     const reasonText = () => (ui.reason === '自己寫' ? ui.own : ui.reason) || undefined;
     const body = () => ({ attempt_id: a.attempt_id, stop_number: a.stop_number, decision: ui.decision || undefined, reason: reasonText() });
-    const out = [
+    const facts = [
       el('h2', {}, `第 ${nth}${S.target ? `／${S.target}` : ''} 題 · ${a.id}`),
       el('div', { class: 'm' }, `題庫第 ${a.number}／${S.total} 題 · ${a.date}`),
       el('ul', {}, a.events.map(e => el('li', {}, (EVENTS[e.type] || (() => e.type))(e)))),
       rows([['日期', a.date], ['收盤', num(a.close)], ['樞紐價', num(a.pivot)], ['停損', `${num(a.stop_price)}${distance}`],
-        ['目前倉位', a.position ? `${num(a.position.qty)} 股，均價 ${num(a.position.average)}` : (a.exited ? '已出場' : '沒有倉位')]]),
+        ['目前倉位', a.position ? `${num(a.position.qty)} 股，均價 ${num(a.position.average)}` : (a.exited ? '已出場' : '沒有倉位')]], { class: 'facts' }),
       a.warnings.map(w => el('div', { class: 'note' }, `注意：${w}`)),
     ];
+    const choice = [], rest = [];
     if (list.length) {
-      out.push(el('h3', {}, '決定（必選）'), el('div', { class: 'col' },
+      choice.push(el('h3', {}, '決定（必選）'), el('div', { class: 'col' },
         list.map(d => pick(d, ui.decision === d, () => { ui.decision = d; ui.confirmEnd = false; render(); }, { disabled: off() }))),
       el('div', { class: 'm' }, '要下單請在 TradingView 的下單面板按，這裡只記決定。'));
     }
     if (reasons.length) {
-      out.push(el('h3', {}, '主要理由（可不填）'), el('div', { class: 'row' }, [...reasons, '自己寫'].map(r =>
+      rest.push(el('h3', {}, '主要理由（可不填）'), el('div', { class: 'row' }, [...reasons, '自己寫'].map(r =>
         pick(r === '自己寫' ? '自己寫…' : r, ui.reason === r, () => { ui.reason = ui.reason === r ? null : r; render(); }, { disabled: off() }))));
-      if (ui.reason === '自己寫') out.push(el('input', { maxlength: '500', placeholder: '你的理由', value: ui.own, oninput: e => { ui.own = e.target.value; } }));
+      if (ui.reason === '自己寫') rest.push(el('input', { maxlength: '500', placeholder: '你的理由', value: ui.own, oninput: e => { ui.own = e.target.value; } }));
     }
-    const go = (label, run, needs = true) => button(off() ? '快轉中…' : label, run, { class: 'go', disabled: off() || (needs && !ui.decision) });
+    const go = (label, run, needs = true) => button(off() ? working() : label, run, { class: 'go', disabled: off() || (needs && !ui.decision) });
     if (ui.decision === '不做這檔') {
-      out.push(go('直接結算', () => act('finish', body())), go('繼續看它後來怎樣', () => act('next', body())));
+      rest.push(go('直接結算', () => act('finish', body())), go('繼續看它後來怎樣', () => act('next', body())));
     } else if (ui.decision === '結束這題') {
-      out.push(go('結束這題', () => act('finish', body())));
+      rest.push(go('結束這題', () => act('finish', body())));
     } else if (list.length) {
-      out.push(go('快轉到下一個關鍵點', () => act('next', body())));
+      rest.push(go('快轉到下一個關鍵點', () => act('next', body())));
     }
-    out.push(button(a.remembered ? '已記下：這題不列入統計' : '我記得這段行情', () => act('remember', body()), { class: 'plain', disabled: off() || a.remembered }));
-    out.push(button(ui.confirmEnd ? '再按一次：結束並存檔' : '結束這題', () => {
-      if (ui.confirmEnd || !list.length) return act('finish', body());
-      ui.confirmEnd = true;
-      render();
-    }, { class: 'plain', disabled: off() }));
-    out.push(button('回首頁', () => act('show', { screen: 'start' }), { class: 'plain', disabled: off() }));
-    return out;
+    rest.push(el('div', { class: 'acts' },
+      button(a.remembered ? '已記下：這題不列入統計' : '我記得這段行情', () => act('remember', body()), { class: 'plain', disabled: off() || a.remembered }),
+      button(ui.confirmEnd ? '再按一次：結束並存檔' : '結束這題', () => {
+        if (ui.confirmEnd || !list.length) return act('finish', body());
+        ui.confirmEnd = true;
+        render();
+      }, { class: 'plain', disabled: off() }),
+      button('回首頁', () => act('show', { screen: 'start' }), { class: 'plain', disabled: off() })));
+    return columns(facts, choice, rest);
   }
 
   const mineText = m => (m.kind === 'r' ? `${m.r > 0 ? '+' : ''}${m.r}R${m.estimated ? `（未出場，用 ${m.as_of} 收盤估）` : ''}` : m.text);
@@ -188,43 +202,45 @@ export function mountPanel(app, { api, lost, repoll = false }) {
     const r = S.result;
     const left = S.mode === 'again' ? S.again_left : !!S.next;
     const more = left && (!S.target || S.done < S.target);
-    return [
+    return columns([
       el('h2', {}, '這一題結束'),
       el('div', { class: 'm' }, `${r.id} · ${r.symbol} · 選股日 ${r.date} · 已存檔`),
       r.differs ? el('div', { class: 'note' }, DIFFER_NOTE) : null,
       r.complete ? null : el('div', { class: 'note' }, '這筆紀錄不完整：最後一個停點之後的成交沒有記到。'),
       r.remembered ? el('div', { class: 'note' }, '你標了記得這段行情，這題不列入統計。') : null,
       el('h3', {}, '過程'), rows(r.process.map(p => [p.label, p.value])),
+    ], [
       el('h3', {}, '實際成交'), r.fills.text ? el('div', {}, r.fills.text)
         : rows(r.fills.rows.map(f => [`${f.date} ${f.side}`, `${f.qty} 股 @ ${f.price}`])),
       el('h3', {}, '每個停點的決定'),
       el('ul', {}, r.decisions.map(d => el('li', {}, `${d.date}：${d.decision || '沒有決定'}${d.reason ? `（${d.reason}）` : ''}`))),
+    ], [
       el('h3', {}, '賺賠（兩邊都不扣成本）'),
       rows([['你的結果', mineText(r.mine)], ['照規則做', ruleText(r.rule)],
         ...(r.mine.kind === 'r' && r.mine.trips > 1 ? [['你的進出次數', `${r.mine.trips} 次（各自算 1R 後相加）`]] : []),
         ...(r.rule.triggered ? [['規則進場', `${r.rule.entry_date} @ ${num(r.rule.entry)}`], ['規則出場', `${r.rule.exit_date} @ ${num(r.rule.exit)}`],
           ['規則出場原因', EXITS[r.rule.reason] || r.rule.reason]] : [])]),
       r.days < 60 ? el('div', { class: 'm' }, `天數不同：規則答案看到第 60 天，你看到第 ${r.days} 天。`) : null,
-      button(r.again ? '已標記想再練（按一下取消）' : '想再練', () => act('again', { attempt_id: r.attempt_id, again: !r.again }), { class: 'plain', disabled: off() }),
-      more ? button(off() ? '快轉中…' : '下一題', () => act('start', { mode: S.mode, fresh: false }), { class: 'go', disabled: off() }) : null,
-      button(more ? '今天到這裡' : '看今天摘要', () => act('show', { screen: 'summary' }), { class: more ? 'plain' : 'go', disabled: off() }),
-    ];
+      el('div', { class: 'acts' },
+        button(r.again ? '已標記想再練（按一下取消）' : '想再練', () => act('again', { attempt_id: r.attempt_id, again: !r.again }), { class: 'plain', disabled: off() }),
+        more ? button(off() ? working() : '下一題', () => act('start', { mode: S.mode, fresh: false }), { class: 'go', disabled: off() }) : null,
+        button(more ? '今天到這裡' : '看今天摘要', () => act('show', { screen: 'summary' }), { class: more ? 'plain' : 'go', disabled: off() })),
+    ]);
   }
 
   function summaryScreen() {
-    return [
+    return columns([
       el('h2', {}, '今天做完了'),
       el('div', { class: 'm' }, `${S.summary.length} 題`),
-      S.summary.map(r => el('div', { class: 'item' }, el('b', {}, `${r.id} · ${r.symbol}`), r.remembered ? el('span', { class: 'm' }, '（記得這段，不列入統計）') : null,
-        rows([['你的結果', mineText(r.mine)], ['照規則做', ruleText(r.rule)]]))),
       button('回首頁', () => act('show', { screen: 'start' }), { class: 'go', disabled: off() }),
-    ];
+    ], S.summary.map(r => el('div', { class: 'item' }, el('b', {}, `${r.id} · ${r.symbol}`), r.remembered ? el('span', { class: 'm' }, '（記得這段，不列入統計）') : null,
+        rows([['你的結果', mineText(r.mine)], ['照規則做', ruleText(r.rule)]]))));
   }
 
   function render() {
     if (!S) return;
     const screen = { stop: stopScreen, result: resultScreen, summary: summaryScreen }[S.screen] || startScreen;
-    const parts = screen().flat().filter(Boolean);
+    const parts = [el('div', { class: 'cols' }, screen())];
     if (message) {
       parts.unshift(el('div', { class: 'note error' }, message.text,
         message.incomplete ? button('只存到上一個停點（標記為不完整）', () => act('finish', { ...message.incomplete, incomplete: true }), { class: 'plain', disabled: off() }) : null));
@@ -233,5 +249,8 @@ export function mountPanel(app, { api, lost, repoll = false }) {
   }
 
   load();
-  return { update(view) { S = view; render(); } };
+  return {
+    update(view) { S = view; render(); },
+    progress(date) { progress = date; render(); },
+  };
 }

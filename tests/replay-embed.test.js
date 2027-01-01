@@ -13,6 +13,7 @@ import { createServer } from 'node:net';
 import { spawn } from 'node:child_process';
 import { createActions } from '../src/panel/actions.js';
 import { runEmbed, NoTabError } from '../src/panel/embed.js';
+import { startPanel } from '../src/panel/server.js';
 import { DRILL_LAYOUT_ID } from '../src/core/replay-drill.js';
 import { makePage, dateOf, SELECT } from './helpers/fake-drill-page.js';
 import { findBrowser, startBrowser } from './helpers/fake-tv-browser.js';
@@ -30,7 +31,7 @@ async function until(check, what) {
 const freePort = () => new Promise(r => { const s = createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => r(port)); }); });
 
 describe('replay panel embedded', { skip: binary ? false : 'no headless browser on this machine', concurrency: 1 }, () => {
-  let browser, dir, ctx, tab, panel, drillPage, controlPort, messages;
+  let browser, dir, ctx, tab, panel, drillPage, controlPort, messages, hold;
 
   before(async () => { browser = await startBrowser(binary, DRILL_LAYOUT_ID); });
   after(async () => { await browser.close(); });
@@ -41,7 +42,7 @@ describe('replay panel embedded', { skip: binary ? false : 'no headless browser 
     mkdirSync(ctx.bank);
     const q = { id: 'Q01', tv_symbol: 'X:ABC', pick_date: dateOf(SELECT), pivot: '220', stop: '180', close: '200' };
     writeFileSync(join(ctx.bank, 'questions.json'), JSON.stringify({ questions: [q] }));
-    const bars = Array.from({ length: 60 }, (_, i) => ({ date: dateOf(SELECT + 1 + i), high: 101, low: 99, close: i === 40 ? 135.79 : 100 }));
+    const bars = Array.from({ length: 60 }, (_, i) => ({ date: dateOf(SELECT + 1 + i), high: i === 1 ? 111 : 101, low: 99, close: i === 40 ? 135.79 : 100 }));
     writeFileSync(join(ctx.bank, 'future_daily.json'), JSON.stringify({ questions: [{ id: q.id, tv_symbol: q.tv_symbol, pick_date: q.pick_date, price_factor: 0.5, pick_close: 100, pivot: 110, stop: 90, bars }] }));
     writeFileSync(join(ctx.bank, 'answers.json'), JSON.stringify({ answers: [{ id: 'Q01', symbol: 'ABC', pick_date: dateOf(SELECT), triggered: true,
       r_gross: 7.77, entry_date: '2099-01-01', entry_price: 1827, exit_date: '2099-02-01', exit_price: 1849, reason: 'SECRETREASON', still_open: false }] }));
@@ -51,9 +52,11 @@ describe('replay panel embedded', { skip: binary ? false : 'no headless browser 
     const actions = createActions(ctx, {
       tabs: { list: async () => ({ tabs: [{ index: 0, chart_id: DRILL_LAYOUT_ID }] }), switchTab: async () => ({ chart_id: DRILL_LAYOUT_ID, tab_id: 'T1' }) },
       pin() {}, unpin() {}, disconnect: async () => {},
-      drillDeps: { evaluate: drillPage.evaluate, getReplayApi: async () => {}, sleep: async ms => { clock += ms; }, now: () => clock, protectionRoot: join(dir, 'state') },
+      // `hold` keeps the second jump waiting, to look at a running fast-forward.
+      drillDeps: { evaluate: async (js, options) => { if (hold && js.includes('doJump') && drillPage.jumps.length) await hold; return drillPage.evaluate(js, options); }, getReplayApi: async () => {}, sleep: async ms => { clock += ms; }, now: () => clock, protectionRoot: join(dir, 'state') },
     });
     controlPort = await freePort();
+    hold = null;
     messages = [];
     tab = await browser.openTab();
     const options = { controlPort, ...ctx, actions, host: '127.0.0.1', port: browser.port, protectionRoot: join(dir, 'state'), log: m => messages.push(m) };
@@ -91,9 +94,7 @@ describe('replay panel embedded', { skip: binary ? false : 'no headless browser 
 
   it('runs a question on real clicks, with our own lines only while it is open', async () => {
     await until(async () => (await text()).includes('今天練什麼'), 'the start screen');
-    await shot('1-啟動');
     await startQuestion();
-    await shot('2-停點');
     await clean();
     assert.deepEqual([...new Set((await ours()).map(s => `${s.options.text}:${s.price}`))].sort(), ['停損 90:90', '樞紐 110:110']);
     for (const { options } of await ours()) assert.deepEqual([options.disableSave, options.disableUndo, options.lock], [true, true, true]);
@@ -121,7 +122,6 @@ describe('replay panel embedded', { skip: binary ? false : 'no headless browser 
     await tab.click('再按一次');
     await until(async () => (await text()).includes('這一題結束'), 'the result');
     await until(async () => (await ours()).length === 0, 'our lines to go');
-    await shot('3-結算');
     assert.deepEqual(await shapes(), ['0own']);
     assert.ok((await tab.js('fake.removed')).every(([, id, o]) => id !== 'own' && o.disableUndo));
     assert.equal(records().length, 1);
@@ -138,6 +138,108 @@ describe('replay panel embedded', { skip: binary ? false : 'no headless browser 
     assert.equal(records().length, 0);
   });
 
+  const size = (width, height = 800) => tab.cdp.Emulation.setDeviceMetricsOverride({ width, height, deviceScaleFactor: 1, mobile: false });
+  // Every part of the button is inside the panel, without scrolling.
+  const visible = async label => {
+    const ok = await tab.js(`(() => { const b = [...document.querySelectorAll('#tvrp button')].find(x => x.textContent.startsWith(${JSON.stringify(label)}));
+      if (!b) return false; const r = b.getBoundingClientRect(), p = document.getElementById('tvrp-body').getBoundingClientRect();
+      return document.getElementById('tvrp-body').scrollTop === 0 && r.top >= p.top && r.bottom <= p.bottom && r.bottom <= innerHeight; })()`);
+    assert.ok(ok, `${label} is not in view`);
+  };
+  const columns = () => tab.js("new Set([...document.querySelectorAll('#tvrp .cols > div')].map(d => Math.round(d.getBoundingClientRect().x))).size");
+  const box = async () => { const r = await rect(); return [r.x, r.y, r.width, r.height].map(Math.round); };
+  const at = (expected, what) => until(async () => JSON.stringify(await box()) === JSON.stringify(expected), `${what}: ${expected}`);
+
+  it('docks over the bottom account panel, side by side, and shows the date a fast-forward has reached', async () => {
+    await until(async () => (await text()).includes('開始'), 'the panel');
+    await size(1512, 861);
+    await tab.js('fake.bottom(291)');
+    await at([56, 570, 1406, 291], 'the bottom panel');
+    assert.equal(await columns(), 3);
+    await visible('開始');
+    await shot('1-啟動');
+    await startQuestion();
+    await visible('突破樞紐才買');
+    await visible('快轉到下一個關鍵點');
+    await shot('2-停點');
+
+    await tab.js('fake.order(true)');
+    await at([56, 570, 1091, 291], 'beside the order panel');
+    assert.equal(await columns(), 3);
+    await visible('快轉到下一個關鍵點');
+    await shot('5-下單面板');
+    await size(1100, 861);
+    await at([56, 570, 679, 291], 'a narrower window');
+    assert.equal(await columns(), 2);
+    await visible('快轉到下一個關鍵點');
+    await size(1512, 861);
+    await tab.js('fake.order(false)');
+    await at([56, 570, 1406, 291], 'the full width again');
+
+    let release;
+    hold = new Promise(r => { release = r; });
+    await tab.click('突破樞紐才買');
+    await tab.click('快轉到下一個關鍵點');
+    await until(async () => (await text()).includes(`快轉中：已到 ${dateOf(SELECT + 1)}`), 'the date reached');
+    await clean();
+    const calls = drillPage.calls.length;
+    await sleep(500);
+    assert.equal(drillPage.calls.length, calls, 'showing the date asks TradingView nothing');
+    release();
+    await until(async () => (await text()).includes('股價碰到樞紐'), 'the pivot stop');
+    assert.ok(!(await text()).includes('快轉中'));
+
+    await tab.click('這次不買');
+    await tab.click('結束這題');
+    await tab.click('再按一次');
+    await until(async () => (await text()).includes('這一題結束'), 'the result');
+    assert.equal(await columns(), 3);
+    await visible('看今天摘要');
+    await shot('3-結算');
+
+    await tab.click('收合');
+    await until(async () => (await rect()).height < 60, 'the fold');
+    assert.deepEqual((await box()).slice(0, 2), [1162, 570]);
+    assert.equal((await box())[2], 300);
+    await shot('4-收合');
+  });
+
+  it('goes upright in the 15m chart without a bottom panel, keeps a dragged place, and docks again on request', async () => {
+    await until(async () => (await text()).includes('開始'), 'the panel');
+    await size(1512, 861);
+    const chart = await tab.js("document.querySelectorAll('.chart-container')[1].getBoundingClientRect().x");
+    const upright = [Math.round(chart + 8), 80, 320];
+    for (const height of [0, 200]) {
+      await tab.js(`fake.bottom(${height})`);
+      await until(async () => JSON.stringify((await box()).slice(0, 3)) === JSON.stringify(upright), 'the left of the 15m chart');
+    }
+    await tab.js('fake.bottom(291)');
+    await at([56, 570, 1406, 291], 'docked');
+
+    const title = () => tab.js("(() => { const r = document.getElementById('tvrp-title').getBoundingClientRect(); return [r.x + 10, r.y + r.height / 2]; })()");
+    const [x, y] = await title();
+    // A click on the title bar is not a drag.
+    await tab.mouse('mousePressed', x, y);
+    await tab.mouse('mouseReleased', x, y);
+    assert.deepEqual(await box(), [56, 570, 1406, 291]);
+    assert.equal(await tab.js("document.getElementById('tvrp-home').getBoundingClientRect().width"), 0, 'nothing to go back from');
+    await tab.mouse('mousePressed', x, y);
+    await tab.mouse('mouseMoved', x + 400, y - 400, { buttons: 1 });
+    await tab.mouse('mouseReleased', x + 400, y - 400);
+    assert.deepEqual((await box()).slice(0, 3), [456, 170, 320]);
+    assert.equal(await columns(), 1);
+    await until(() => existsSync(join(ctx.dir, 'embed.json')) && readFileSync(join(ctx.dir, 'embed.json'), 'utf8').includes('"top":170'), 'the saved place');
+    await tab.cdp.Page.reload();
+    await until(async () => (await tab.js('!!window.fake').catch(() => false)) && (await text()).includes('開始'), 'the panel after a reload');
+    await size(1512, 861);
+    await tab.js('fake.bottom(291)');
+    await sleep(200);
+    assert.deepEqual((await box()).slice(0, 3), [456, 170, 320], 'the dragged place wins over docking');
+    await tab.click('回到底部');
+    await at([56, 570, 1406, 291], 'docked again');
+    await until(() => !readFileSync(join(ctx.dir, 'embed.json'), 'utf8').includes('"top"'), 'the place to be forgotten');
+  });
+
   it('keeps TradingView styles out, stays clear of the order panel, drags, folds and survives a reload', async () => {
     await until(async () => (await text()).includes('開始'), 'the panel');
     assert.equal(await tab.js("getComputedStyle(document.querySelector('#tvrp h2')).letterSpacing"), 'normal');
@@ -151,7 +253,6 @@ describe('replay panel embedded', { skip: binary ? false : 'no headless browser 
     await until(async () => (await rect()).right === first.right, 'the panel to move back');
 
     // A narrow window: 280px are left of the order panel.
-    const size = width => tab.cdp.Emulation.setDeviceMetricsOverride({ width, height: 800, deviceScaleFactor: 1, mobile: false });
     await size(640);
     await tab.js(`const n = document.createElement('div'); n.dataset.name = 'order-panel'; n.style.cssText = 'position:fixed;right:45px;width:315px;top:40px;bottom:0;background:#333'; document.body.append(n);`);
     await until(async () => (await rect()).right <= 280, 'the panel to fit beside the order panel');
@@ -173,7 +274,6 @@ describe('replay panel embedded', { skip: binary ? false : 'no headless browser 
 
     await tab.click('收合');
     await until(async () => (await rect()).height < 60, 'the fold');
-    await shot('4-收合');
     await until(() => existsSync(join(ctx.dir, 'embed.json')) && JSON.parse(readFileSync(join(ctx.dir, 'embed.json'), 'utf8')).collapsed, 'the saved place');
 
     await tab.cdp.Page.reload();
@@ -265,6 +365,23 @@ describe('replay panel embedded', { skip: binary ? false : 'no headless browser 
     const none = await run();
     assert.equal(none.code, 3, none.out);
     assert.match(none.out, /找不到「STL 重播練習」分頁/);
+  });
+
+  it('draws the same screens in the narrow window', async () => {
+    const window = await startPanel({ port: 0, ...ctx, actions: panel.options.actions });
+    try {
+      await panel.stop();
+      await tab.cdp.Page.navigate({ url: window.url });
+      const page = () => tab.js('document.body.innerText').catch(() => '');
+      await until(async () => (await page()).includes('開始'), 'the window');
+      const at = await tab.js("(() => { const r = [...document.querySelectorAll('button')].find(b => b.textContent === '開始').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()");
+      await tab.mouse('mousePressed', ...at);
+      await tab.mouse('mouseReleased', ...at);
+      await until(async () => (await page()).includes('選股日收盤'), 'the first stop in the window');
+    } finally {
+      window.server.close();
+      window.server.closeAllConnections();
+    }
   });
 
   it('stops cleanly when told to while starting', async () => {

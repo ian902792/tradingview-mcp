@@ -29,14 +29,16 @@ button,h2,input{color:red;letter-spacing:4px}
 div{box-sizing:border-box}
 .layout__area--top{position:fixed;left:0;right:0;top:0;height:40px;border-bottom:1px solid #2a2e39;padding:10px}
 .layout__area--center{position:fixed;left:52px;right:45px;top:40px;bottom:0;display:flex}
+.layout__area--bottom{position:fixed;left:56px;right:50px;bottom:0;display:none;background:#1e222d;border-top:1px solid #2a2e39;padding:10px}
 .layout__area--right{position:fixed;right:0;width:45px;top:40px;bottom:0;border-left:1px solid #2a2e39}
 .chart{flex:1;border-right:1px solid #2a2e39;padding:8px;position:relative}
 .axis{position:absolute;right:0;top:0;bottom:0;width:60px;border-left:1px solid #2a2e39}
 .bars{position:absolute;left:8px;right:62px;top:200px;height:220px;background:repeating-linear-gradient(90deg,#26a69a 0 4px,transparent 4px 9px);opacity:.5}
 </style></head><body>
 <div class="layout__area--top">假的 TradingView（測試用）</div>
-<div class="layout__area--center"><div class="chart">日線 1D<div class="bars"></div><div class="axis"></div></div><div class="chart">15 分<div class="bars"></div><div class="axis"></div></div></div>
+<div class="layout__area--center"><div class="chart chart-container">日線 1D<div class="bars"></div><div class="axis"></div></div><div class="chart chart-container">15 分<div class="bars"></div><div class="axis"></div></div></div>
 <div class="layout__area--right"></div>
+<div class="layout__area--bottom">Replay Trading　持倉　訂單　歷史（假的帳戶面板）</div>
 <script>
 var state = window.fake = { uid: ${JSON.stringify(layout)}, subs: [], shapes: {}, removed: [], next: 0, hotkeys: 0, chartEvents: 0, failShapes: false };
 state.shapes[0] = { own: { price: 150 } }; state.shapes[1] = {};
@@ -51,6 +53,23 @@ const chart = i => ({
 });
 window.TradingViewApi = { chart, _chartWidgetCollection: { metaInfo: {
   uid: { value: () => state.uid, subscribe: f => state.subs.push(f) }, name: { value: () => 'STL 重播練習' } } } };
+// The bottom account panel at a height (0 closes it), and the order panel left of the toolbar.
+state.bottom = h => {
+  const area = document.querySelector('.layout__area--bottom');
+  area.style.display = h ? 'block' : 'none';
+  area.style.height = h + 'px';
+  document.querySelector('.layout__area--center').style.bottom = h + 'px';
+};
+state.order = open => {
+  document.querySelector('[data-name=order-panel]')?.remove();
+  document.querySelector('.layout__area--center').style.right = open ? '365px' : '';
+  if (!open) return;
+  const panel = document.createElement('div');
+  panel.dataset.name = 'order-panel';
+  panel.textContent = '下單面板（假的）';
+  panel.style.cssText = 'position:fixed;right:50px;width:315px;top:40px;bottom:0;background:#1e222d;border-left:1px solid #2a2e39;padding:10px';
+  document.body.append(panel);
+};
 state.switchLayout = uid => { state.uid = uid; state.subs.forEach(f => f(uid)); };
 </script></body></html>`;
 

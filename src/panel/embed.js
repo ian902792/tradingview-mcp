@@ -76,6 +76,7 @@ export async function runEmbed(options = {}) {
 
   let cdp = null, server = null, watcher = null, debounce = null;
   let world = null; // the isolated world holding the panel, or null while there is none
+  let forwarding = false; // the fast-forward pressed on the panel is running
   let stopping = null, gone = false;
   let ready;
   const started = new Promise(r => { ready = r; });
@@ -173,10 +174,18 @@ export async function runEmbed(options = {}) {
     if (n === 'close') return stop();
     if (stopping) return reply({ ok: false, data: { error: '面板正在關閉，這次沒有做任何事。' } });
     if (POSTS.has(n) && !await layoutAllowed()) return serial(unmount);
+    forwarding ||= n === 'next' && !dispatcher.running;
     const out = await dispatcher.run(n, b);
+    if (n === 'next') forwarding = false;
     if (out.data.error) log(out.data.error);
     await reply({ ok: out.status === 200, data: out.data });
     if (POSTS.has(n)) await serial(sync);
+  }
+
+  // While a fast-forward runs, only the date it has reached is shown, from the state file.
+  async function progress() {
+    const state = await loadState(context);
+    if (state?.status === 'active' && typeof state.day === 'string') await inPanel(`progress(${JSON.stringify(state.day)})`);
   }
 
   function stop() {
@@ -247,7 +256,11 @@ export async function runEmbed(options = {}) {
     watcher = watch(context.dir, (type, name) => {
       if (name && !WATCHED.has(name)) return;
       clearTimeout(debounce);
-      debounce = setTimeout(() => { if (!dispatcher.running && !stopping) serial(sync).catch(() => {}); }, 150);
+      debounce = setTimeout(() => {
+        if (stopping) return;
+        if (!dispatcher.running) serial(sync).catch(() => {});
+        else if (forwarding) progress().catch(() => {});
+      }, 150);
     });
   } catch (e) {
     ready();
