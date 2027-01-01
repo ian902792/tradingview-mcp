@@ -729,7 +729,7 @@ async function markFinished(d, state, record) {
     without_decision: record.stops.filter(s => !s.decision).map(s => s.stop) };
 }
 
-async function runFinish(d, { decision, reason, decisions, incomplete }) {
+async function runFinish(d, { decision, reason, decisions, incomplete, remembered }) {
   const state = await activeState(d);
   // A retry after the record was written must not append it again.
   const written = (await readRecords(state.log_path).catch(() => [])).find(r => r.attempt_id === state.attempt_id);
@@ -764,8 +764,10 @@ async function runFinish(d, { decision, reason, decisions, incomplete }) {
     question: { id: state.id, symbol: state.symbol, date: state.date, pivot: state.pivot, stop: state.stop, close: state.close, price_factor: state.price_factor },
     days: state.dates.length - 1, stops: state.stops,
     account_read: problem ? 'last_stop' : 'live', account_complete: !problem, ...(problem && { incomplete_reason: problem }),
+    last_day: state.day, last_bar: state.last_bar ?? null,
     position: report?.position ?? null, trades: report?.trades ?? [], filled_orders: report?.filledOrders ?? [],
     active_orders: report?.activeOrders ?? [], performance: report?.performance ?? null,
+    ...(remembered === true && { remembered: true }),
   };
   try {
     await mkdir(dirname(state.log_path), { recursive: true });

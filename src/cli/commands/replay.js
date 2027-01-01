@@ -46,6 +46,21 @@ register('replay', {
       },
       handler: (opts) => drill.finish(opts),
     }],
+    ['panel', {
+      description: 'Drill practice window (local web page); runs until the terminal is closed',
+      options: {
+        port: { type: 'string', description: 'Default 47923 (or TV_PANEL_PORT)' },
+        open: { type: 'boolean', description: 'Open the window' },
+        bank: { type: 'string', description: 'Folder with questions.json and the answer files' },
+      },
+      handler: async (opts) => {
+        const { runPanel } = await import('../../panel/server.js');
+        const panel = await runPanel({ port: Number(opts.port || process.env.TV_PANEL_PORT) || undefined, open: !!opts.open, bank: opts.bank });
+        if (panel.already_running) return { success: true, url: panel.url, already_running: true };
+        console.log(`重播練習視窗：${panel.url}\n關掉這個終端機視窗就停止。`);
+        return new Promise(() => {}); // serve until the terminal closes
+      },
+    }],
     ['step', {
       changesChart: true,
       description: 'Advance one bar in replay',
